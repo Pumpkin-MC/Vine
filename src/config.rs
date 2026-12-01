@@ -244,6 +244,10 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub proxy_protocol: bool,
 
+    /// IPs or CIDR ranges allowed to send PROXY headers; required when proxy_protocol is on
+    #[serde(default)]
+    pub proxy_protocol_trusted_proxies: Vec<crate::network::IpRange>,
+
     /// Log incoming server list status pings in the console
     #[serde(default)]
     pub log_pings: bool,
@@ -264,6 +268,7 @@ impl Default for NetworkConfig {
             send_buffer_size: None,
             listen_backlog: default_listen_backlog(),
             proxy_protocol: false,
+            proxy_protocol_trusted_proxies: Vec::new(),
             log_pings: false,
         }
     }
@@ -502,6 +507,7 @@ impl Config {
         if path.exists() {
             let content = std::fs::read_to_string(path)?;
             let config: Config = toml::from_str(&content)?;
+            config.validate()?;
             Ok(config)
         } else {
             let default_config = Config::default();
@@ -509,6 +515,17 @@ impl Config {
             std::fs::write(path, toml_string)?;
             Ok(default_config)
         }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.network.proxy_protocol && self.network.proxy_protocol_trusted_proxies.is_empty() {
+            return Err(
+                "network.proxy_protocol is on, but network.proxy_protocol_trusted_proxies is empty; \
+                 list the proxies allowed to send PROXY headers (\"0.0.0.0/0\" and \"::/0\" trust every address)"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 }
 

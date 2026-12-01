@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -5,6 +6,71 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 pub const PROXY_V2_MAGIC: [u8; 12] = [
     0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct IpRange {
+    network: IpAddr,
+    prefix_len: u8,
+}
+
+impl IpRange {
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let (network, prefix_len) = match s.split_once('/') {
+            Some((addr, prefix)) => (addr.parse::<IpAddr>().ok()?, Some(prefix.parse().ok()?)),
+            None => (s.parse::<IpAddr>().ok()?, None),
+        };
+        let network = network.to_canonical();
+        let max_len = if network.is_ipv4() { 32 } else { 128 };
+        let prefix_len = prefix_len.unwrap_or(max_len);
+        if prefix_len > max_len {
+            return None;
+        }
+        Some(Self {
+            network,
+            prefix_len,
+        })
+    }
+
+    pub fn contains(&self, ip: &IpAddr) -> bool {
+        match (self.network, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(addr)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix_len))
+                    .unwrap_or(0);
+                u32::from(net) & mask == u32::from(addr) & mask
+            }
+            (IpAddr::V6(net), IpAddr::V6(addr)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix_len))
+                    .unwrap_or(0);
+                u128::from(net) & mask == u128::from(addr) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for IpRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix_len)
+    }
+}
+
+impl TryFrom<String> for IpRange {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or_else(|| format!("'{value}' is not an IP address or CIDR range"))
+    }
+}
+
+impl From<IpRange> for String {
+    fn from(range: IpRange) -> Self {
+        range.to_string()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProxyHeaderResult {
@@ -248,6 +314,30 @@ async fn parse_proxy_v2<R: AsyncRead + Unpin>(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn test_ip_range_matching() {
+        let single = IpRange::parse("10.0.0.5").unwrap();
+        assert!(single.contains(&"10.0.0.5".parse().unwrap()));
+        assert!(!single.contains(&"10.0.0.6".parse().unwrap()));
+
+        let v4 = IpRange::parse("10.0.0.0/8").unwrap();
+        assert!(v4.contains(&"10.200.1.1".parse().unwrap()));
+        assert!(v4.contains(&"::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!v4.contains(&"11.0.0.1".parse().unwrap()));
+
+        let any = IpRange::parse("0.0.0.0/0").unwrap();
+        assert!(any.contains(&"203.0.113.9".parse().unwrap()));
+
+        let v6 = IpRange::parse("fd00::/8").unwrap();
+        assert!(v6.contains(&"fd12::1".parse().unwrap()));
+        assert!(!v6.contains(&"fe80::1".parse().unwrap()));
+        assert!(!v6.contains(&"10.0.0.1".parse().unwrap()));
+
+        assert!(IpRange::parse("10.0.0.0/33").is_none());
+        assert!(IpRange::parse("not-an-ip").is_none());
+        assert!(IpRange::parse("10.0.0.0/").is_none());
+    }
 
     #[tokio::test]
     async fn test_proxy_v1_ipv4() {
