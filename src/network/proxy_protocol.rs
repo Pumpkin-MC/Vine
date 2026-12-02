@@ -18,10 +18,18 @@ impl IpRange {
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
         let (network, prefix_len) = match s.split_once('/') {
-            Some((addr, prefix)) => (addr.parse::<IpAddr>().ok()?, Some(prefix.parse().ok()?)),
+            Some((addr, prefix)) => (
+                addr.parse::<IpAddr>().ok()?,
+                Some(prefix.parse::<u8>().ok()?),
+            ),
             None => (s.parse::<IpAddr>().ok()?, None),
         };
-        let network = network.to_canonical();
+        let canonical = network.to_canonical();
+        let prefix_len = match prefix_len {
+            Some(len) if canonical != network => Some(len.checked_sub(96)?),
+            other => other,
+        };
+        let network = canonical;
         let max_len = if network.is_ipv4() { 32 } else { 128 };
         let prefix_len = prefix_len.unwrap_or(max_len);
         if prefix_len > max_len {
@@ -333,6 +341,11 @@ mod tests {
         assert!(v6.contains(&"fd12::1".parse().unwrap()));
         assert!(!v6.contains(&"fe80::1".parse().unwrap()));
         assert!(!v6.contains(&"10.0.0.1".parse().unwrap()));
+
+        let mapped = IpRange::parse("::ffff:10.0.0.0/120").unwrap();
+        assert!(mapped.contains(&"10.0.0.7".parse().unwrap()));
+        assert!(!mapped.contains(&"10.0.1.1".parse().unwrap()));
+        assert!(IpRange::parse("::ffff:10.0.0.0/80").is_none());
 
         assert!(IpRange::parse("10.0.0.0/33").is_none());
         assert!(IpRange::parse("not-an-ip").is_none());
