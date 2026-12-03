@@ -1,4 +1,3 @@
-use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -7,8 +6,7 @@ pub const PROXY_V2_MAGIC: [u8; 12] = [
     0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpRange {
     network: IpAddr,
     prefix_len: u8,
@@ -60,23 +58,47 @@ impl IpRange {
     }
 }
 
-impl fmt::Display for IpRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.network, self.prefix_len)
+const NAMED_RANGES: &[(&str, &[&str])] = &[
+    ("loopback", &["127.0.0.0/8", "::1/128"]),
+    ("linklocal", &["169.254.0.0/16", "fe80::/10"]),
+    (
+        "uniquelocal",
+        &["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"],
+    ),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TrustedProxy {
+    source: String,
+    ranges: Vec<IpRange>,
+}
+
+impl TrustedProxy {
+    pub fn contains(&self, ip: &IpAddr) -> bool {
+        self.ranges.iter().any(|range| range.contains(ip))
     }
 }
 
-impl TryFrom<String> for IpRange {
+impl TryFrom<String> for TrustedProxy {
     type Error = String;
 
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value).ok_or_else(|| format!("'{value}' is not an IP address or CIDR range"))
+    fn try_from(source: String) -> Result<Self, Self::Error> {
+        let ranges = match NAMED_RANGES.iter().find(|(name, _)| *name == source.trim()) {
+            Some((_, ranges)) => ranges.iter().filter_map(|r| IpRange::parse(r)).collect(),
+            None => vec![IpRange::parse(&source).ok_or_else(|| {
+                format!(
+                    "'{source}' is not an IP address, CIDR range, or one of loopback, linklocal, uniquelocal"
+                )
+            })?],
+        };
+        Ok(Self { source, ranges })
     }
 }
 
-impl From<IpRange> for String {
-    fn from(range: IpRange) -> Self {
-        range.to_string()
+impl From<TrustedProxy> for String {
+    fn from(proxy: TrustedProxy) -> Self {
+        proxy.source
     }
 }
 
@@ -350,6 +372,20 @@ mod tests {
         assert!(IpRange::parse("10.0.0.0/33").is_none());
         assert!(IpRange::parse("not-an-ip").is_none());
         assert!(IpRange::parse("10.0.0.0/").is_none());
+    }
+
+    #[test]
+    fn test_trusted_proxy_named_ranges() {
+        let local = TrustedProxy::try_from("uniquelocal".to_string()).unwrap();
+        assert!(local.contains(&"172.20.0.4".parse().unwrap()));
+        assert!(local.contains(&"fd00::1".parse().unwrap()));
+        assert!(!local.contains(&"203.0.113.9".parse().unwrap()));
+
+        let loopback = TrustedProxy::try_from("loopback".to_string()).unwrap();
+        assert!(loopback.contains(&"::1".parse().unwrap()));
+        assert!(loopback.contains(&"::ffff:127.0.0.1".parse().unwrap()));
+
+        assert!(TrustedProxy::try_from("localhost".to_string()).is_err());
     }
 
     #[tokio::test]

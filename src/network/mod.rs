@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use crate::config::NetworkConfig;
 pub use prefixed_stream::PrefixedRead;
-pub use proxy_protocol::{IpRange, ProxyHeaderResult, parse_proxy_protocol};
+pub use proxy_protocol::{ProxyHeaderResult, TrustedProxy, parse_proxy_protocol};
 
 /// Read buffer per connection half. The packet decoder reads VarInt length prefixes one byte at
 /// a time, so without buffering every byte costs a `read` syscall.

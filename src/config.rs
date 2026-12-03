@@ -244,9 +244,9 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub proxy_protocol: bool,
 
-    /// IPs or CIDR ranges allowed to send PROXY headers; required when proxy_protocol is on
+    /// IPs, CIDR ranges, or loopback/linklocal/uniquelocal allowed to send PROXY headers; required when proxy_protocol is on
     #[serde(default)]
-    pub proxy_protocol_trusted_proxies: Vec<crate::network::IpRange>,
+    pub proxy_protocol_trusted_proxies: Vec<crate::network::TrustedProxy>,
 
     /// Log incoming server list status pings in the console
     #[serde(default)]

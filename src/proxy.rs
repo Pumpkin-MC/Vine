@@ -378,7 +378,7 @@ impl ProxyServer {
                                         .network
                                         .proxy_protocol_trusted_proxies
                                         .iter()
-                                        .any(|range| range.contains(&peer_addr.ip()))
+                                        .any(|proxy| proxy.contains(&peer_addr.ip()))
                                     {
                                         debug!("[{}] Dropped connection: peer is not a trusted PROXY protocol source", peer_addr);
                                         return;
