@@ -114,6 +114,9 @@ impl ProxyServer {
                     .map_err(|e| format!("could not read '{}': {e}", reload_path.display()))?;
                 let parsed: Config = toml::from_str(&content)
                     .map_err(|e| format!("invalid TOML in '{}': {e}", reload_path.display()))?;
+                parsed
+                    .validate()
+                    .map_err(|e| format!("invalid config in '{}': {e}", reload_path.display()))?;
                 let new_cfg = Arc::new(parsed);
 
                 let new_icons = build_icon_manager(&new_cfg);
@@ -371,6 +374,15 @@ impl ProxyServer {
                                 let mut leftover_bytes = Vec::new();
 
                                 if config.network.proxy_protocol {
+                                    if !config
+                                        .network
+                                        .proxy_protocol_trusted_proxies
+                                        .iter()
+                                        .any(|proxy| proxy.contains(&peer_addr.ip()))
+                                    {
+                                        debug!("[{}] Dropped connection: peer is not a trusted PROXY protocol source", peer_addr);
+                                        return;
+                                    }
                                     let handshake_timeout = Duration::from_secs(config.network.client_handshake_timeout_secs);
                                     let proxy_res = tokio::select! {
                                         biased;
