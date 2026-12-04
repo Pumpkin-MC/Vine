@@ -39,6 +39,7 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::auth::AuthenticatedPlayer;
+use crate::backend::legacy;
 use crate::backend::forwarding::{
     ForwardingHelper, VELOCITY_PLAYER_INFO_CHANNEL, VINE_PLAYER_INFO_CHANNEL,
 };
@@ -574,6 +575,10 @@ impl BackendBridge {
             ConnectionState::Play
         };
 
+        // True once the player has moved to another backend: its first packet is a second `Join
+        // Game`, which an old client needs a dimension change after (see `legacy`).
+        let mut switched = false;
+
         loop {
             let tunnel_res = Self::bridge_tunnel(
                 &self.player.username,
@@ -592,6 +597,7 @@ impl BackendBridge {
                 self.plugin_manager.clone(),
                 self.player.id,
                 current_server_name.clone(),
+                switched,
             )
             .await;
 
@@ -618,7 +624,7 @@ impl BackendBridge {
                 }
                 TunnelExit::Transfer { host, port } => {
                     let transfer = CTransfer::new(&host, VarInt(port as i32));
-                    if let Ok(bytes) = transfer.serialize_packet(&self.client_version) {
+                    if let Ok(bytes) = legacy::write(&transfer, &self.client_version, |i| i.transfer) {
                         let _ = client_encoder.write_packet(bytes).await;
                         let _ = client_encoder.flush().await;
                     }
@@ -683,7 +689,7 @@ impl BackendBridge {
                             .unwrap_or("Server switch cancelled by plugin");
                         let msg = crate::console::legacy_component(format!("§c{reason}"));
                         let chat_msg = CSystemChatMessage::new(&msg, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                        if let Ok(bytes) = legacy::chat(&chat_msg, &self.client_version) {
                             let _ = client_encoder.write_packet(bytes).await;
                             let _ = client_encoder.flush().await;
                         }
@@ -699,7 +705,7 @@ impl BackendBridge {
                                 server_name
                             ));
                             let chat_msg = CSystemChatMessage::new(&msg, false);
-                            if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                            if let Ok(bytes) = legacy::chat(&chat_msg, &self.client_version) {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
                             }
@@ -711,13 +717,14 @@ impl BackendBridge {
                         Ok((new_dec, new_enc, _)) => {
                             if self.client_version >= JavaMinecraftVersion::V_1_20_2
                                 && let Ok(bytes) =
-                                    CStartConfiguration.serialize_packet(&self.client_version)
+                                    legacy::write(&CStartConfiguration, &self.client_version, |i| i.start_configuration)
                             {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
                             }
                             backend_decoder = new_dec;
                             backend_encoder = new_enc;
+                            switched = true;
                             current_server_name = server_name.clone();
                             self.session_manager
                                 .update_server(&self.player.username, &current_server_name);
@@ -743,7 +750,7 @@ impl BackendBridge {
                                 "§cFailed to connect to server '{server_name}': {e}"
                             ));
                             let chat_msg = CSystemChatMessage::new(&msg, false);
-                            if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                            if let Ok(bytes) = legacy::chat(&chat_msg, &self.client_version) {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
                             }
@@ -758,14 +765,14 @@ impl BackendBridge {
                                 match self.login_backend(fb_name, fb_cfg).await {
                                     Ok((new_dec, new_enc, _)) => {
                                         if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                            && let Ok(bytes) = CStartConfiguration
-                                                .serialize_packet(&self.client_version)
+                                            && let Ok(bytes) = legacy::write(&CStartConfiguration, &self.client_version, |i| i.start_configuration)
                                         {
                                             let _ = client_encoder.write_packet(bytes).await;
                                             let _ = client_encoder.flush().await;
                                         }
                                         backend_decoder = new_dec;
                                         backend_encoder = new_enc;
+                                        switched = true;
                                         current_server_name = fb_name.clone();
                                         self.session_manager.update_server(
                                             &self.player.username,
@@ -819,7 +826,7 @@ impl BackendBridge {
                             "§eConnecting to fallback server '{fb_name}'... (§c{reason_str}§e)"
                         ));
                         let chat_msg = CSystemChatMessage::new(&notice, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                        if let Ok(bytes) = legacy::chat(&chat_msg, &self.client_version) {
                             let _ = client_encoder.write_packet(bytes).await;
                             let _ = client_encoder.flush().await;
                         }
@@ -828,7 +835,7 @@ impl BackendBridge {
                             Ok((new_dec, new_enc, _)) => {
                                 if self.client_version >= JavaMinecraftVersion::V_1_20_2
                                     && let Ok(bytes) =
-                                        CStartConfiguration.serialize_packet(&self.client_version)
+                                        legacy::write(&CStartConfiguration, &self.client_version, |i| i.start_configuration)
                                 {
                                     let _ = client_encoder.write_packet(bytes).await;
                                     let _ = client_encoder.flush().await;
@@ -909,14 +916,14 @@ impl BackendBridge {
                 reason.replace('"', "\\\"")
             );
             let pkt = CConfigDisconnect::new(&json_reason);
-            if let Ok(bytes) = pkt.serialize_packet(&version) {
+            if let Ok(bytes) = legacy::write(&pkt, &version, |i| i.config_disconnect) {
                 let _ = encoder.write_packet(bytes).await;
                 let _ = encoder.flush().await;
             }
         } else {
             let kick_reason = crate::console::legacy_component(reason);
             let pkt = CPlayDisconnect::new(&kick_reason);
-            if let Ok(bytes) = pkt.serialize_packet(&version) {
+            if let Ok(bytes) = legacy::disconnect(&pkt, &version) {
                 let _ = encoder.write_packet(bytes).await;
                 let _ = encoder.flush().await;
             }
@@ -1158,6 +1165,7 @@ impl BackendBridge {
         plugin_manager: Arc<PluginManager>,
         player_uuid: uuid::Uuid,
         current_server_name: String,
+        switched: bool,
     ) -> Result<TunnelExit, BridgeError>
     where
         R1: AsyncRead + Unpin,
@@ -1167,18 +1175,34 @@ impl BackendBridge {
     {
         let mut client_rate_limiter = PacketRateLimiter::new(max_packets_per_sec);
         let login_ack_id = SLoginAcknowledged::to_id(client_version);
-        let config_client_info_id = SClientInformationConfig::to_id(client_version);
-        let config_plugin_msg_id = SPluginMessage::to_id(client_version);
-        let config_finish_ack_id = SAcknowledgeFinishConfig::to_id(client_version);
-        let play_config_ack_id = SConfigurationAcknowledged::to_id(client_version);
-        let play_client_info_id = SClientInformationPlay::to_id(client_version);
-        let chat_command_id = SChatCommand::to_id(client_version);
-        let chat_message_id = SChatMessage::to_id(client_version);
-        let custom_payload_id = SCustomPayload::to_id(client_version);
-        let command_suggestion_id = SCommandSuggestion::to_id(client_version);
-        let command_suggestions_clientbound_id = CCommandSuggestions::to_id(client_version);
-        let commands_packet_id = CCommands::to_id(client_version);
-        let play_disconnect_id = CPlayDisconnect::to_id(client_version);
+        let config_client_info_id = legacy::id_or(client_version, |i| i.sb_config_settings, SClientInformationConfig::to_id(client_version));
+        let config_plugin_msg_id = legacy::id_or(client_version, |i| i.sb_config_custom_payload, SPluginMessage::to_id(client_version));
+        let config_finish_ack_id = legacy::id_or(client_version, |i| i.sb_config_finish, SAcknowledgeFinishConfig::to_id(client_version));
+        let play_config_ack_id = legacy::id_or(client_version, |i| i.sb_configuration_ack, SConfigurationAcknowledged::to_id(client_version));
+        // The library knows the packet ids of the newest version only: a 1.8 client has its own
+        // (see `legacy`), and no command packets (its commands are chat messages).
+        let is_legacy = legacy::is_legacy(client_version);
+        let table = legacy::ids(client_version);
+        let play_client_info_id = legacy::id_or(client_version, |i| i.sb_settings, SClientInformationPlay::to_id(client_version));
+        let chat_command_id = legacy::id_or(client_version, |i| i.sb_chat_command, SChatCommand::to_id(client_version));
+        let chat_message_id = legacy::id_or(client_version, |i| i.sb_chat, SChatMessage::to_id(client_version));
+        let custom_payload_id = legacy::id_or(client_version, |i| i.sb_custom_payload, SCustomPayload::to_id(client_version));
+        // Before 1.13 the tab-complete packets have another layout: not intercepted.
+        let suggestions_supported = table.is_none() || client_version.protocol_version() >= 393;
+        let command_suggestion_id = if suggestions_supported {
+            legacy::id_or(client_version, |i| i.sb_tab_complete, SCommandSuggestion::to_id(client_version))
+        } else {
+            legacy::NONE
+        };
+        let command_suggestions_clientbound_id = if suggestions_supported {
+            legacy::id_or(client_version, |i| i.tab_complete, CCommandSuggestions::to_id(client_version))
+        } else {
+            legacy::NONE
+        };
+        let commands_packet_id = legacy::id_or(client_version, |i| i.commands, CCommands::to_id(client_version));
+        let play_disconnect_id = legacy::id_or(client_version, |i| i.disconnect, CPlayDisconnect::to_id(client_version));
+        // Without a command packet (before 1.19) a command is a chat message that starts with '/'.
+        let commands_in_chat = chat_command_id == legacy::NONE;
 
         let pending_suggestions: Arc<
             tokio::sync::Mutex<std::collections::HashMap<i32, PendingSuggestion>>,
@@ -1349,15 +1373,50 @@ impl BackendBridge {
                                         if let Ok(chat_msg) =
                                             SChatMessage::read(&mut payload, &client_version)
                                         {
-                                            let mut chat_event = PlayerChatEvent {
-                                                uuid: player_uuid.to_string(),
-                                                username: username.to_string(),
-                                                message: chat_msg.message.to_string(),
-                                                cancelled: false,
-                                            };
-                                            plugin_manager.fire_player_chat(&mut chat_event).await;
-                                            if chat_event.cancelled {
-                                                continue;
+                                            // 1.8 has no command packet: a command is a chat
+                                            // message that starts with a slash.
+                                            if commands_in_chat && let Some(line) = chat_msg.message.strip_prefix('/') {
+                                                let mut cmd_event = PlayerCommandEvent {
+                                                    uuid: player_uuid.to_string(),
+                                                    username: username.to_string(),
+                                                    command: line.to_string(),
+                                                    cancelled: false,
+                                                };
+                                                plugin_manager
+                                                    .fire_player_command(&mut cmd_event)
+                                                    .await;
+                                                if cmd_event.cancelled {
+                                                    continue;
+                                                }
+                                                let first_word = cmd_event
+                                                    .command
+                                                    .split_whitespace()
+                                                    .next()
+                                                    .unwrap_or(&cmd_event.command);
+                                                if command_dispatcher.has_command(first_word) {
+                                                    let source = ProxyCommandSource {
+                                                        sender: CommandSender::Player {
+                                                            username: username.to_string(),
+                                                            action_tx: action_tx.clone(),
+                                                        },
+                                                        config: proxy_config.clone(),
+                                                        session_manager: session_manager.clone(),
+                                                    };
+                                                    command_dispatcher
+                                                        .handle_command(&source, &cmd_event.command);
+                                                    continue;
+                                                }
+                                            } else {
+                                                let mut chat_event = PlayerChatEvent {
+                                                    uuid: player_uuid.to_string(),
+                                                    username: username.to_string(),
+                                                    message: chat_msg.message.to_string(),
+                                                    cancelled: false,
+                                                };
+                                                plugin_manager.fire_player_chat(&mut chat_event).await;
+                                                if chat_event.cancelled {
+                                                    continue;
+                                                }
                                             }
                                         }
                                     }
@@ -1443,7 +1502,7 @@ impl BackendBridge {
                                                     matches,
                                                 );
                                                 if let Ok(bytes) =
-                                                    resp.serialize_packet(&client_version)
+                                                    legacy::write(&resp, &client_version, |i| i.tab_complete)
                                                 {
                                                     let _ = client_tx.try_send(bytes);
                                                 }
@@ -1514,7 +1573,7 @@ impl BackendBridge {
                                                                 suggestions.into_boxed_slice(),
                                                             );
                                                             if let Ok(bytes) =
-                                                                resp.serialize_packet(&cv)
+                                                                legacy::write(&resp, &cv, |i| i.tab_complete)
                                                             {
                                                                 let _ =
                                                                     client_tx_clone.try_send(bytes);
@@ -1550,10 +1609,33 @@ impl BackendBridge {
             }
         };
 
+        // A client of 1.8 or older does not leave "Downloading terrain" after a second `Join Game`
+        // (it only does when the world changes), so the first one of a new backend is followed by
+        // a change of dimension and back.
+        let mut pending_join = is_legacy && switched;
+
         let backend_to_client = async {
             loop {
                 match backend_decoder.get_raw_packet().await {
                     Ok(raw_packet) => {
+                        if pending_join && raw_packet.id == legacy::JOIN_GAME {
+                            pending_join = false;
+                            let mut full_packet = Vec::with_capacity(5 + raw_packet.payload.len());
+                            let _ = VarInt(raw_packet.id).encode(&mut full_packet);
+                            full_packet.extend_from_slice(&raw_packet.payload);
+                            if client_tx.send(full_packet.into()).await.is_err() {
+                                return TunnelExit::ClientDisconnected;
+                            }
+                            if let Some(respawns) = legacy::respawns_after_join(&raw_packet.payload) {
+                                for packet in respawns {
+                                    if client_tx.send(packet.into()).await.is_err() {
+                                        return TunnelExit::ClientDisconnected;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
                         if raw_packet.id == play_disconnect_id {
                             let mut cur = &raw_packet.payload[..];
                             let reason = cur
@@ -1596,7 +1678,7 @@ impl BackendBridge {
                                     length,
                                     backend_matches.into_boxed_slice(),
                                 );
-                                if let Ok(bytes) = merged.serialize_packet(&client_version) {
+                                if let Ok(bytes) = legacy::write(&merged, &client_version, |i| i.tab_complete) {
                                     if client_tx.send(bytes).await.is_err() {
                                         return TunnelExit::ClientDisconnected;
                                     }
@@ -1666,7 +1748,7 @@ impl BackendBridge {
                     }
                     PlayerAction::Message(text_comp) => {
                         let chat_msg = CSystemChatMessage::new(&text_comp, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&client_version) {
+                        if let Ok(bytes) = legacy::chat(&chat_msg, &client_version) {
                             let _ = client_tx.try_send(bytes);
                         }
                     }
@@ -1678,7 +1760,7 @@ impl BackendBridge {
                             pumpkin_protocol::java::client::play::CCustomPayload::new(
                                 &channel, &data,
                             );
-                        if let Ok(bytes) = custom_payload.serialize_packet(&client_version) {
+                        if let Ok(bytes) = legacy::plugin_message(&custom_payload, &client_version) {
                             let _ = client_tx.try_send(bytes);
                         }
                     }
