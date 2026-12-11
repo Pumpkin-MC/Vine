@@ -241,4 +241,29 @@ mod tests {
         check::<CStartConfiguration>(START_CONFIGURATION);
         check::<CTransfer>(TRANSFER);
     }
+
+    #[test]
+    fn ids_match_older_versions() {
+        use JavaMinecraftVersion::*;
+        let packets = [
+            CHAT_MESSAGE,
+            CHAT_COMMAND,
+            DISCONNECT,
+            SYSTEM_CHAT,
+            CONFIGURATION_ACK,
+        ];
+        let cases = [
+            (V_1_8, [Some(1), None, Some(64), Some(2), None]),
+            (V_1_12_2, [Some(2), None, Some(26), Some(15), None]),
+            (V_1_16_4, [Some(3), None, Some(25), Some(14), None]),
+            (V_1_19_4, [Some(5), Some(4), Some(26), Some(100), None]),
+            (V_1_20_3, [Some(5), Some(4), Some(27), Some(105), Some(11)]),
+            (V_1_21_4, [Some(7), Some(5), Some(29), Some(115), Some(14)]),
+            (V_1_21_11, [Some(8), Some(6), Some(32), Some(119), Some(15)]),
+        ];
+        for (version, expected) in cases {
+            let actual = packets.map(|ids| ids.get(version));
+            assert_eq!(actual, expected, "{version:?}");
+        }
+    }
 }
