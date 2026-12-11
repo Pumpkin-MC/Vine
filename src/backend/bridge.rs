@@ -9,22 +9,18 @@ use pumpkin_protocol::java::client::login::{
     CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression,
 };
 use pumpkin_protocol::java::client::play::{
-    ArgumentType, CCommandSuggestions, CCommands, CPlayDisconnect, CStartConfiguration,
-    CSystemChatMessage, CTransfer, ProtoNode, ProtoNodeType, StringProtoArgBehavior,
-    SuggestionProviders,
+    ArgumentType, CCommandSuggestions, CPlayDisconnect, CStartConfiguration, CSystemChatMessage,
+    CTransfer, ProtoNode, ProtoNodeType, StringProtoArgBehavior, SuggestionProviders,
 };
 use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
 use pumpkin_protocol::java::packet_encoder::TCPNetworkEncoder;
-use pumpkin_protocol::java::server::config::{
-    SAcknowledgeFinishConfig, SClientInformationConfig, SPluginMessage,
-};
+use pumpkin_protocol::java::server::config::{SClientInformationConfig, SPluginMessage};
 use pumpkin_protocol::java::server::handshake::SHandShake;
 use pumpkin_protocol::java::server::login::{
     SLoginAcknowledged, SLoginPluginResponse, SLoginStart,
 };
 use pumpkin_protocol::java::server::play::{
-    SChatCommand, SChatMessage, SClientInformationPlay, SCommandSuggestion,
-    SConfigurationAcknowledged, SCustomPayload,
+    SChatCommand, SChatMessage, SClientInformationPlay, SCommandSuggestion, SCustomPayload,
 };
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
@@ -42,6 +38,7 @@ use crate::auth::AuthenticatedPlayer;
 use crate::backend::forwarding::{
     ForwardingHelper, VELOCITY_PLAYER_INFO_CHANNEL, VINE_PLAYER_INFO_CHANNEL,
 };
+use crate::backend::packet_ids;
 use crate::command::{CommandDispatcher, CommandSender, ProxyCommandSource};
 use crate::config::{BackendConfig, Config, ForwardingMode, NetworkConfig};
 use crate::network;
@@ -618,7 +615,9 @@ impl BackendBridge {
                 }
                 TunnelExit::Transfer { host, port } => {
                     let transfer = CTransfer::new(&host, VarInt(port as i32));
-                    if let Ok(bytes) = transfer.serialize_packet(&self.client_version) {
+                    if let Ok(bytes) =
+                        packet_ids::TRANSFER.serialize(&transfer, &self.client_version)
+                    {
                         let _ = client_encoder.write_packet(bytes).await;
                         let _ = client_encoder.flush().await;
                     }
@@ -683,7 +682,9 @@ impl BackendBridge {
                             .unwrap_or("Server switch cancelled by plugin");
                         let msg = crate::console::legacy_component(format!("§c{reason}"));
                         let chat_msg = CSystemChatMessage::new(&msg, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                        if let Ok(bytes) =
+                            packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
+                        {
                             let _ = client_encoder.write_packet(bytes).await;
                             let _ = client_encoder.flush().await;
                         }
@@ -699,7 +700,9 @@ impl BackendBridge {
                                 server_name
                             ));
                             let chat_msg = CSystemChatMessage::new(&msg, false);
-                            if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                            if let Ok(bytes) =
+                                packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
+                            {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
                             }
@@ -710,8 +713,8 @@ impl BackendBridge {
                     match self.login_backend(&server_name, &target_config).await {
                         Ok((new_dec, new_enc, _)) => {
                             if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                && let Ok(bytes) =
-                                    CStartConfiguration.serialize_packet(&self.client_version)
+                                && let Ok(bytes) = packet_ids::START_CONFIGURATION
+                                    .serialize(&CStartConfiguration, &self.client_version)
                             {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
@@ -743,7 +746,9 @@ impl BackendBridge {
                                 "§cFailed to connect to server '{server_name}': {e}"
                             ));
                             let chat_msg = CSystemChatMessage::new(&msg, false);
-                            if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                            if let Ok(bytes) =
+                                packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
+                            {
                                 let _ = client_encoder.write_packet(bytes).await;
                                 let _ = client_encoder.flush().await;
                             }
@@ -758,8 +763,11 @@ impl BackendBridge {
                                 match self.login_backend(fb_name, fb_cfg).await {
                                     Ok((new_dec, new_enc, _)) => {
                                         if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                            && let Ok(bytes) = CStartConfiguration
-                                                .serialize_packet(&self.client_version)
+                                            && let Ok(bytes) = packet_ids::START_CONFIGURATION
+                                                .serialize(
+                                                    &CStartConfiguration,
+                                                    &self.client_version,
+                                                )
                                         {
                                             let _ = client_encoder.write_packet(bytes).await;
                                             let _ = client_encoder.flush().await;
@@ -819,7 +827,9 @@ impl BackendBridge {
                             "§eConnecting to fallback server '{fb_name}'... (§c{reason_str}§e)"
                         ));
                         let chat_msg = CSystemChatMessage::new(&notice, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&self.client_version) {
+                        if let Ok(bytes) =
+                            packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
+                        {
                             let _ = client_encoder.write_packet(bytes).await;
                             let _ = client_encoder.flush().await;
                         }
@@ -827,8 +837,8 @@ impl BackendBridge {
                         match self.login_backend(fb_name, fb_cfg).await {
                             Ok((new_dec, new_enc, _)) => {
                                 if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                    && let Ok(bytes) =
-                                        CStartConfiguration.serialize_packet(&self.client_version)
+                                    && let Ok(bytes) = packet_ids::START_CONFIGURATION
+                                        .serialize(&CStartConfiguration, &self.client_version)
                                 {
                                     let _ = client_encoder.write_packet(bytes).await;
                                     let _ = client_encoder.flush().await;
@@ -909,14 +919,14 @@ impl BackendBridge {
                 reason.replace('"', "\\\"")
             );
             let pkt = CConfigDisconnect::new(&json_reason);
-            if let Ok(bytes) = pkt.serialize_packet(&version) {
+            if let Ok(bytes) = packet_ids::CONFIG_DISCONNECT.serialize(&pkt, &version) {
                 let _ = encoder.write_packet(bytes).await;
                 let _ = encoder.flush().await;
             }
         } else {
             let kick_reason = crate::console::legacy_component(reason);
             let pkt = CPlayDisconnect::new(&kick_reason);
-            if let Ok(bytes) = pkt.serialize_packet(&version) {
+            if let Ok(bytes) = packet_ids::DISCONNECT.serialize(&pkt, &version) {
                 let _ = encoder.write_packet(bytes).await;
                 let _ = encoder.flush().await;
             }
@@ -1167,18 +1177,19 @@ impl BackendBridge {
     {
         let mut client_rate_limiter = PacketRateLimiter::new(max_packets_per_sec);
         let login_ack_id = SLoginAcknowledged::to_id(client_version);
-        let config_client_info_id = SClientInformationConfig::to_id(client_version);
-        let config_plugin_msg_id = SPluginMessage::to_id(client_version);
-        let config_finish_ack_id = SAcknowledgeFinishConfig::to_id(client_version);
-        let play_config_ack_id = SConfigurationAcknowledged::to_id(client_version);
-        let play_client_info_id = SClientInformationPlay::to_id(client_version);
-        let chat_command_id = SChatCommand::to_id(client_version);
-        let chat_message_id = SChatMessage::to_id(client_version);
-        let custom_payload_id = SCustomPayload::to_id(client_version);
-        let command_suggestion_id = SCommandSuggestion::to_id(client_version);
-        let command_suggestions_clientbound_id = CCommandSuggestions::to_id(client_version);
-        let commands_packet_id = CCommands::to_id(client_version);
-        let play_disconnect_id = CPlayDisconnect::to_id(client_version);
+        let config_client_info_id = packet_ids::CONFIG_CLIENT_INFORMATION.get(client_version);
+        let config_plugin_msg_id = packet_ids::CONFIG_CUSTOM_PAYLOAD.get(client_version);
+        let config_finish_ack_id = packet_ids::CONFIG_FINISH_ACK.get(client_version);
+        let play_config_ack_id = packet_ids::CONFIGURATION_ACK.get(client_version);
+        let play_client_info_id = packet_ids::CLIENT_INFORMATION.get(client_version);
+        let chat_command_id = packet_ids::CHAT_COMMAND.get(client_version);
+        let chat_message_id = packet_ids::CHAT_MESSAGE.get(client_version);
+        let custom_payload_id = packet_ids::SERVERBOUND_CUSTOM_PAYLOAD.get(client_version);
+        let command_suggestion_id = packet_ids::COMMAND_SUGGESTION.get(client_version);
+        let command_suggestions_clientbound_id =
+            packet_ids::COMMAND_SUGGESTIONS.get(client_version);
+        let commands_packet_id = packet_ids::COMMANDS.get(client_version);
+        let play_disconnect_id = packet_ids::DISCONNECT.get(client_version);
 
         let pending_suggestions: Arc<
             tokio::sync::Mutex<std::collections::HashMap<i32, PendingSuggestion>>,
@@ -1254,7 +1265,7 @@ impl BackendBridge {
                                 }
                             }
                             ConnectionState::Config => {
-                                if raw_packet.id == config_client_info_id {
+                                if Some(raw_packet.id) == config_client_info_id {
                                     let mut payload = &raw_packet.payload[..];
                                     if let Ok(info) = SClientInformationConfig::read(
                                         &mut payload,
@@ -1266,7 +1277,7 @@ impl BackendBridge {
                                             info.view_distance.max(0) as u8,
                                         );
                                     }
-                                } else if raw_packet.id == config_plugin_msg_id {
+                                } else if Some(raw_packet.id) == config_plugin_msg_id {
                                     let mut payload = &raw_packet.payload[..];
                                     if let Ok(plugin_msg) =
                                         SPluginMessage::read(&mut payload, &client_version)
@@ -1280,17 +1291,17 @@ impl BackendBridge {
                                                 .update_client_brand(username, brand.to_string());
                                         }
                                     }
-                                } else if raw_packet.id == config_finish_ack_id {
+                                } else if Some(raw_packet.id) == config_finish_ack_id {
                                     *client_state = ConnectionState::Play;
                                 }
                             }
                             _ => {
                                 if client_version >= JavaMinecraftVersion::V_1_20_2
-                                    && raw_packet.id == play_config_ack_id
+                                    && Some(raw_packet.id) == play_config_ack_id
                                 {
                                     *client_state = ConnectionState::Config;
                                 } else {
-                                    if raw_packet.id == play_client_info_id {
+                                    if Some(raw_packet.id) == play_client_info_id {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(info) = SClientInformationPlay::read(
                                             &mut payload,
@@ -1304,7 +1315,7 @@ impl BackendBridge {
                                         }
                                     }
 
-                                    if raw_packet.id == chat_command_id {
+                                    if Some(raw_packet.id) == chat_command_id {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(chat_cmd) =
                                             SChatCommand::read(&mut payload, &client_version)
@@ -1344,7 +1355,7 @@ impl BackendBridge {
                                         }
                                     }
 
-                                    if raw_packet.id == chat_message_id {
+                                    if Some(raw_packet.id) == chat_message_id {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(chat_msg) =
                                             SChatMessage::read(&mut payload, &client_version)
@@ -1362,7 +1373,7 @@ impl BackendBridge {
                                         }
                                     }
 
-                                    if raw_packet.id == custom_payload_id {
+                                    if Some(raw_packet.id) == custom_payload_id {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(custom_payload) =
                                             SCustomPayload::read(&mut payload, &client_version)
@@ -1397,7 +1408,7 @@ impl BackendBridge {
                                         }
                                     }
 
-                                    if raw_packet.id == command_suggestion_id {
+                                    if Some(raw_packet.id) == command_suggestion_id {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(suggestion_req) =
                                             SCommandSuggestion::read(&mut payload, &client_version)
@@ -1442,8 +1453,8 @@ impl BackendBridge {
                                                     VarInt(suggestions.range.len() as i32),
                                                     matches,
                                                 );
-                                                if let Ok(bytes) =
-                                                    resp.serialize_packet(&client_version)
+                                                if let Ok(bytes) = packet_ids::COMMAND_SUGGESTIONS
+                                                    .serialize(&resp, &client_version)
                                                 {
                                                     let _ = client_tx.try_send(bytes);
                                                 }
@@ -1514,7 +1525,8 @@ impl BackendBridge {
                                                                 suggestions.into_boxed_slice(),
                                                             );
                                                             if let Ok(bytes) =
-                                                                resp.serialize_packet(&cv)
+                                                                packet_ids::COMMAND_SUGGESTIONS
+                                                                    .serialize(&resp, &cv)
                                                             {
                                                                 let _ =
                                                                     client_tx_clone.try_send(bytes);
@@ -1554,7 +1566,7 @@ impl BackendBridge {
             loop {
                 match backend_decoder.get_raw_packet().await {
                     Ok(raw_packet) => {
-                        if raw_packet.id == play_disconnect_id {
+                        if Some(raw_packet.id) == play_disconnect_id {
                             let mut cur = &raw_packet.payload[..];
                             let reason = cur
                                 .get_component(&client_version)
@@ -1570,7 +1582,7 @@ impl BackendBridge {
                             return TunnelExit::BackendDisconnected { reason };
                         }
 
-                        if raw_packet.id == command_suggestions_clientbound_id {
+                        if Some(raw_packet.id) == command_suggestions_clientbound_id {
                             let mut cur = &raw_packet.payload[..];
                             if let Ok((id, start, length, mut backend_matches)) =
                                 decode_backend_suggestions(&mut cur, &client_version)
@@ -1596,7 +1608,9 @@ impl BackendBridge {
                                     length,
                                     backend_matches.into_boxed_slice(),
                                 );
-                                if let Ok(bytes) = merged.serialize_packet(&client_version) {
+                                if let Ok(bytes) = packet_ids::COMMAND_SUGGESTIONS
+                                    .serialize(&merged, &client_version)
+                                {
                                     if client_tx.send(bytes).await.is_err() {
                                         return TunnelExit::ClientDisconnected;
                                     }
@@ -1605,7 +1619,7 @@ impl BackendBridge {
                             }
                         }
 
-                        if raw_packet.id == commands_packet_id {
+                        if Some(raw_packet.id) == commands_packet_id {
                             let source = ProxyCommandSource {
                                 sender: CommandSender::Player {
                                     username: username.to_string(),
@@ -1666,7 +1680,9 @@ impl BackendBridge {
                     }
                     PlayerAction::Message(text_comp) => {
                         let chat_msg = CSystemChatMessage::new(&text_comp, false);
-                        if let Ok(bytes) = chat_msg.serialize_packet(&client_version) {
+                        if let Ok(bytes) =
+                            packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &client_version)
+                        {
                             let _ = client_tx.try_send(bytes);
                         }
                     }
@@ -1678,7 +1694,9 @@ impl BackendBridge {
                             pumpkin_protocol::java::client::play::CCustomPayload::new(
                                 &channel, &data,
                             );
-                        if let Ok(bytes) = custom_payload.serialize_packet(&client_version) {
+                        if let Ok(bytes) = packet_ids::CLIENTBOUND_CUSTOM_PAYLOAD
+                            .serialize(&custom_payload, &client_version)
+                        {
                             let _ = client_tx.try_send(bytes);
                         }
                     }
@@ -1701,7 +1719,7 @@ impl BackendBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_protocol::java::client::play::CommandSuggestion;
+    use pumpkin_protocol::java::client::play::{CCommands, CommandSuggestion};
 
     #[test]
     fn test_decode_backend_suggestions() {
