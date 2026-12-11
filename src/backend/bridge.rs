@@ -1315,47 +1315,54 @@ impl BackendBridge {
                                         }
                                     }
 
-                                    if Some(raw_packet.id) == chat_command_id {
-                                        let mut payload = &raw_packet.payload[..];
-                                        if let Ok(chat_cmd) =
-                                            SChatCommand::read(&mut payload, &client_version)
-                                        {
-                                            let cmd_text = chat_cmd.command;
-                                            let mut cmd_event = PlayerCommandEvent {
-                                                uuid: player_uuid.to_string(),
-                                                username: username.to_string(),
-                                                command: cmd_text.to_string(),
-                                                cancelled: false,
-                                            };
-                                            plugin_manager
-                                                .fire_player_command(&mut cmd_event)
-                                                .await;
-                                            if cmd_event.cancelled {
-                                                continue;
-                                            }
+                                    let mut payload = &raw_packet.payload[..];
+                                    let command = if Some(raw_packet.id) == chat_command_id {
+                                        SChatCommand::read(&mut payload, &client_version)
+                                            .ok()
+                                            .map(|packet| packet.command)
+                                    } else if Some(raw_packet.id) == chat_message_id
+                                        && client_version < JavaMinecraftVersion::V_1_19
+                                    {
+                                        SChatMessage::read(&mut payload, &client_version)
+                                            .ok()
+                                            .and_then(|packet| packet.message.strip_prefix('/'))
+                                    } else {
+                                        None
+                                    };
 
-                                            let first_word = cmd_event
-                                                .command
-                                                .split_whitespace()
-                                                .next()
-                                                .unwrap_or(&cmd_event.command);
-                                            if command_dispatcher.has_command(first_word) {
-                                                let source = ProxyCommandSource {
-                                                    sender: CommandSender::Player {
-                                                        username: username.to_string(),
-                                                        action_tx: action_tx.clone(),
-                                                    },
-                                                    config: proxy_config.clone(),
-                                                    session_manager: session_manager.clone(),
-                                                };
-                                                command_dispatcher
-                                                    .handle_command(&source, &cmd_event.command);
-                                                continue;
-                                            }
+                                    if let Some(cmd_text) = command {
+                                        let mut cmd_event = PlayerCommandEvent {
+                                            uuid: player_uuid.to_string(),
+                                            username: username.to_string(),
+                                            command: cmd_text.to_string(),
+                                            cancelled: false,
+                                        };
+                                        plugin_manager.fire_player_command(&mut cmd_event).await;
+                                        if cmd_event.cancelled {
+                                            continue;
+                                        }
+
+                                        let first_word = cmd_event
+                                            .command
+                                            .split_whitespace()
+                                            .next()
+                                            .unwrap_or(&cmd_event.command);
+                                        if command_dispatcher.has_command(first_word) {
+                                            let source = ProxyCommandSource {
+                                                sender: CommandSender::Player {
+                                                    username: username.to_string(),
+                                                    action_tx: action_tx.clone(),
+                                                },
+                                                config: proxy_config.clone(),
+                                                session_manager: session_manager.clone(),
+                                            };
+                                            command_dispatcher
+                                                .handle_command(&source, &cmd_event.command);
+                                            continue;
                                         }
                                     }
 
-                                    if Some(raw_packet.id) == chat_message_id {
+                                    if Some(raw_packet.id) == chat_message_id && command.is_none() {
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(chat_msg) =
                                             SChatMessage::read(&mut payload, &client_version)
