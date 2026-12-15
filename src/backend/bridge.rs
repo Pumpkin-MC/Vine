@@ -959,15 +959,20 @@ impl BackendBridge {
 
             let ack_id = packet_ids::CONFIGURATION_ACK.get(self.client_version);
             let wait = Duration::from_secs(self.network_config.backend_login_timeout_secs);
-            loop {
-                let packet = timeout(wait, client_decoder.get_raw_packet())
-                    .await
-                    .map_err(|_| BridgeError::LoginTimeout(server_name.to_string()))?
-                    .map_err(|e| BridgeError::DecodeError(e.to_string()))?;
-                if Some(packet.id) == ack_id {
-                    break;
+            let wait_for_ack = async {
+                loop {
+                    let packet = client_decoder
+                        .get_raw_packet()
+                        .await
+                        .map_err(|e| BridgeError::DecodeError(e.to_string()))?;
+                    if Some(packet.id) == ack_id {
+                        return Ok::<(), BridgeError>(());
+                    }
                 }
-            }
+            };
+            timeout(wait, wait_for_ack)
+                .await
+                .map_err(|_| BridgeError::LoginTimeout(server_name.to_string()))??;
         }
 
         let mut login_ack = Vec::with_capacity(1);
