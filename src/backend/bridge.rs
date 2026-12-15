@@ -940,7 +940,9 @@ impl BackendBridge {
         W: AsyncWrite + Unpin,
         W2: AsyncWrite + Unpin,
     {
-        if self.client_version < JavaMinecraftVersion::V_1_20_2 {
+        if self.client_version < JavaMinecraftVersion::V_1_20_2
+            || *client_state == ConnectionState::Login
+        {
             return Ok(());
         }
 
