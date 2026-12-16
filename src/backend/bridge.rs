@@ -711,13 +711,22 @@ impl BackendBridge {
                     };
 
                     match self.login_backend(&server_name, &target_config).await {
-                        Ok((new_dec, new_enc, _)) => {
-                            if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                && let Ok(bytes) = packet_ids::START_CONFIGURATION
-                                    .serialize(&CStartConfiguration, &self.client_version)
+                        Ok((new_dec, mut new_enc, _)) => {
+                            if let Err(e) = self
+                                .reconfigure_client(
+                                    &server_name,
+                                    &mut client_decoder,
+                                    &mut client_encoder,
+                                    &mut new_enc,
+                                    &mut client_state,
+                                )
+                                .await
                             {
-                                let _ = client_encoder.write_packet(bytes).await;
-                                let _ = client_encoder.flush().await;
+                                warn!(
+                                    "Failed to switch player '{}' to '{}': {}",
+                                    self.player.username, server_name, e
+                                );
+                                break;
                             }
                             backend_decoder = new_dec;
                             backend_encoder = new_enc;
@@ -761,16 +770,19 @@ impl BackendBridge {
                             if can_fallback {
                                 let (fb_name, fb_cfg) = self.fallback_server.as_ref().unwrap();
                                 match self.login_backend(fb_name, fb_cfg).await {
-                                    Ok((new_dec, new_enc, _)) => {
-                                        if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                            && let Ok(bytes) = packet_ids::START_CONFIGURATION
-                                                .serialize(
-                                                    &CStartConfiguration,
-                                                    &self.client_version,
-                                                )
+                                    Ok((new_dec, mut new_enc, _)) => {
+                                        if self
+                                            .reconfigure_client(
+                                                fb_name,
+                                                &mut client_decoder,
+                                                &mut client_encoder,
+                                                &mut new_enc,
+                                                &mut client_state,
+                                            )
+                                            .await
+                                            .is_err()
                                         {
-                                            let _ = client_encoder.write_packet(bytes).await;
-                                            let _ = client_encoder.flush().await;
+                                            break;
                                         }
                                         backend_decoder = new_dec;
                                         backend_encoder = new_enc;
@@ -835,13 +847,22 @@ impl BackendBridge {
                         }
 
                         match self.login_backend(fb_name, fb_cfg).await {
-                            Ok((new_dec, new_enc, _)) => {
-                                if self.client_version >= JavaMinecraftVersion::V_1_20_2
-                                    && let Ok(bytes) = packet_ids::START_CONFIGURATION
-                                        .serialize(&CStartConfiguration, &self.client_version)
+                            Ok((new_dec, mut new_enc, _)) => {
+                                if let Err(e) = self
+                                    .reconfigure_client(
+                                        fb_name,
+                                        &mut client_decoder,
+                                        &mut client_encoder,
+                                        &mut new_enc,
+                                        &mut client_state,
+                                    )
+                                    .await
                                 {
-                                    let _ = client_encoder.write_packet(bytes).await;
-                                    let _ = client_encoder.flush().await;
+                                    warn!(
+                                        "Failed to connect player '{}' to fallback server '{}': {}",
+                                        self.player.username, fb_name, e
+                                    );
+                                    break;
                                 }
                                 backend_decoder = new_dec;
                                 backend_encoder = new_enc;
@@ -903,6 +924,71 @@ impl BackendBridge {
             self.online_players.load(Ordering::Relaxed)
         );
 
+        Ok(())
+    }
+
+    async fn reconfigure_client<R, W, W2>(
+        &self,
+        server_name: &str,
+        client_decoder: &mut TCPNetworkDecoder<R>,
+        client_encoder: &mut TCPNetworkEncoder<W>,
+        backend_encoder: &mut TCPNetworkEncoder<W2>,
+        client_state: &mut ConnectionState,
+    ) -> Result<(), BridgeError>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+        W2: AsyncWrite + Unpin,
+    {
+        if self.client_version < JavaMinecraftVersion::V_1_20_2
+            || *client_state == ConnectionState::Login
+        {
+            return Ok(());
+        }
+
+        if *client_state == ConnectionState::Play {
+            let bytes = packet_ids::START_CONFIGURATION
+                .serialize(&CStartConfiguration, &self.client_version)
+                .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
+            client_encoder
+                .write_packet(bytes)
+                .await
+                .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
+            client_encoder
+                .flush()
+                .await
+                .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
+
+            let ack_id = packet_ids::CONFIGURATION_ACK.get(self.client_version);
+            let wait = Duration::from_secs(self.network_config.backend_login_timeout_secs);
+            let wait_for_ack = async {
+                loop {
+                    let packet = client_decoder
+                        .get_raw_packet()
+                        .await
+                        .map_err(|e| BridgeError::DecodeError(e.to_string()))?;
+                    if Some(packet.id) == ack_id {
+                        return Ok::<(), BridgeError>(());
+                    }
+                }
+            };
+            timeout(wait, wait_for_ack)
+                .await
+                .map_err(|_| BridgeError::LoginTimeout(server_name.to_string()))??;
+        }
+
+        let mut login_ack = Vec::with_capacity(1);
+        let _ = VarInt(SLoginAcknowledged::to_id(self.client_version)).encode(&mut login_ack);
+        backend_encoder
+            .write_packet(login_ack.into())
+            .await
+            .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
+        backend_encoder
+            .flush()
+            .await
+            .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
+
+        *client_state = ConnectionState::Config;
         Ok(())
     }
 
