@@ -70,7 +70,7 @@ pub const CHAT_MESSAGE: PacketIds = PacketIds(&[
     (775, 9),
 ]);
 pub const SERVERBOUND_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[
-    (47, 23),
+    (4, 23),
     (107, 9),
     (335, 10),
     (338, 9),

@@ -775,6 +775,13 @@ impl Drop for ConnectionGuard {
     }
 }
 
+fn is_bungeecord_message(mut payload: &[u8]) -> bool {
+    matches!(
+        payload.get_str_borrowed(),
+        Ok("BungeeCord" | "bungeecord:main")
+    )
+}
+
 /// Max clientbound packets queued per connection before the backend read loop is paused.
 const CLIENT_QUEUE_CAPACITY: usize = 1024;
 
@@ -911,6 +918,9 @@ impl BackendBridge {
                                         );
                                     }
                                 } else if Some(raw_packet.id) == config_plugin_msg_id {
+                                    if is_bungeecord_message(&raw_packet.payload) {
+                                        continue;
+                                    }
                                     let mut payload = &raw_packet.payload[..];
                                     if let Ok(plugin_msg) =
                                         SPluginMessage::read(&mut payload, &client_version)
@@ -1014,17 +1024,33 @@ impl BackendBridge {
                                     }
 
                                     if Some(raw_packet.id) == custom_payload_id {
+                                        if is_bungeecord_message(&raw_packet.payload) {
+                                            continue;
+                                        }
                                         let mut payload = &raw_packet.payload[..];
                                         if let Ok(custom_payload) =
                                             SCustomPayload::read(&mut payload, &client_version)
                                         {
+                                            let is_1_7 =
+                                                client_version < JavaMinecraftVersion::V_1_8;
+                                            let data = if is_1_7 {
+                                                custom_payload.data.get(2..).unwrap_or_default()
+                                            } else {
+                                                custom_payload.data
+                                            };
+
                                             if custom_payload.channel == "minecraft:brand"
                                                 || custom_payload.channel == "MC|Brand"
                                             {
-                                                let mut brand_slice = custom_payload.data;
-                                                if let Ok(brand) =
-                                                    brand_slice.get_str_bounded_borrowed(256)
-                                                {
+                                                let mut brand_slice = data;
+                                                let brand = if is_1_7 {
+                                                    std::str::from_utf8(data)
+                                                        .ok()
+                                                        .filter(|brand| brand.len() <= 256)
+                                                } else {
+                                                    brand_slice.get_str_bounded_borrowed(256).ok()
+                                                };
+                                                if let Some(brand) = brand {
                                                     session_manager.update_client_brand(
                                                         username,
                                                         brand.to_string(),
@@ -1034,7 +1060,7 @@ impl BackendBridge {
 
                                             let mut msg_event = PluginMessageEvent {
                                                 channel: custom_payload.channel.to_string(),
-                                                data: custom_payload.data.to_vec(),
+                                                data: data.to_vec(),
                                                 player_uuid: Some(player_uuid.to_string()),
                                                 server_name: Some(current_server_name.clone()),
                                                 cancelled: false,
