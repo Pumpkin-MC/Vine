@@ -381,6 +381,13 @@ impl ClientHandler {
             let mut aes_key = [0u8; 16];
             aes_key.copy_from_slice(&shared_secret);
 
+            decoder
+                .set_encryption(&aes_key)
+                .map_err(|e| ClientError::DecodeError(e.to_string()))?;
+            encoder
+                .set_encryption(&aes_key)
+                .map_err(|e| ClientError::EncodeError(e.to_string()))?;
+
             let server_hash = self.keystore.auth_digest("", &shared_secret);
 
             let auth_player = match self
@@ -408,13 +415,6 @@ impl ClientHandler {
                     return Err(ClientError::AuthError(e.to_string()));
                 }
             };
-
-            decoder
-                .set_encryption(&aes_key)
-                .map_err(|e| ClientError::DecodeError(e.to_string()))?;
-            encoder
-                .set_encryption(&aes_key)
-                .map_err(|e| ClientError::EncodeError(e.to_string()))?;
 
             debug!(
                 "[{}] Stream encryption enabled for player '{}' ({})",
