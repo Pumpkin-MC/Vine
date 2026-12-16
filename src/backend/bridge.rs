@@ -775,6 +775,10 @@ impl Drop for ConnectionGuard {
     }
 }
 
+fn is_bungeecord_channel(channel: &str) -> bool {
+    channel == "BungeeCord" || channel == "bungeecord:main"
+}
+
 /// Max clientbound packets queued per connection before the backend read loop is paused.
 const CLIENT_QUEUE_CAPACITY: usize = 1024;
 
@@ -914,14 +918,22 @@ impl BackendBridge {
                                     let mut payload = &raw_packet.payload[..];
                                     if let Ok(plugin_msg) =
                                         SPluginMessage::read(&mut payload, &client_version)
-                                        && (plugin_msg.channel == "minecraft:brand"
-                                            || plugin_msg.channel == "MC|Brand")
                                     {
-                                        let mut brand_slice = plugin_msg.data;
-                                        if let Ok(brand) = brand_slice.get_str_bounded_borrowed(256)
+                                        if is_bungeecord_channel(plugin_msg.channel) {
+                                            continue;
+                                        }
+                                        if plugin_msg.channel == "minecraft:brand"
+                                            || plugin_msg.channel == "MC|Brand"
                                         {
-                                            session_manager
-                                                .update_client_brand(username, brand.to_string());
+                                            let mut brand_slice = plugin_msg.data;
+                                            if let Ok(brand) =
+                                                brand_slice.get_str_bounded_borrowed(256)
+                                            {
+                                                session_manager.update_client_brand(
+                                                    username,
+                                                    brand.to_string(),
+                                                );
+                                            }
                                         }
                                     }
                                 } else if Some(raw_packet.id) == config_finish_ack_id {
@@ -1018,6 +1030,10 @@ impl BackendBridge {
                                         if let Ok(custom_payload) =
                                             SCustomPayload::read(&mut payload, &client_version)
                                         {
+                                            if is_bungeecord_channel(custom_payload.channel) {
+                                                continue;
+                                            }
+
                                             if custom_payload.channel == "minecraft:brand"
                                                 || custom_payload.channel == "MC|Brand"
                                             {
