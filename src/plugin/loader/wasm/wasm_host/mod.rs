@@ -16,7 +16,7 @@ use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 use crate::config::PluginConfig;
 use crate::plugin::api::{Plugin, PluginContext, PluginFuture, PluginMetadata};
 use crate::plugin::permissions::{self, socket_policy_for_permissions};
-use concurrent_store::{LegacyStore, LegacySyncReentry, StoreMode, TokioSpawner};
+use concurrent_store::{LegacyStore, LegacySyncReentry, TokioSpawner};
 use inspect::scan_component_names;
 use scheduler::PluginTaskScheduler;
 use signature::{sha256_hex, strip_signature_sections, verify_wasm_signature};
@@ -48,14 +48,12 @@ pub enum PluginInitError {
     EngineCreationFailed(wasmtime::Error),
 }
 
-pub fn setup_linker(engine: &Engine, mode: StoreMode) -> wasmtime::Result<Linker<PluginHostState>> {
+pub fn setup_linker(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
     let mut linker = Linker::<PluginHostState>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
-    if mode == StoreMode::Concurrent {
-        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
-        wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    }
+    wasmtime_wasi::p3::add_to_linker(&mut linker)?;
+    wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
     wit::Plugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut PluginHostState| state)?;
     Ok(linker)
 }
@@ -344,23 +342,19 @@ impl Plugin for Arc<WasmPlugin> {
 }
 
 pub struct PluginRuntime {
-    engine_p2: Engine,
-    engine_p3: Engine,
+    engine: Engine,
     cache_dir: PathBuf,
-    linker_p2: Linker<PluginHostState>,
-    linker_p3: Linker<PluginHostState>,
+    linker: Linker<PluginHostState>,
     reentry: LegacySyncReentry,
     spawner: Arc<TokioSpawner>,
     task_scheduler: Arc<PluginTaskScheduler>,
 }
 
-fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitError> {
+fn new_engine(cache_dir: &Path) -> Result<Engine, PluginInitError> {
     let mut config = wasmtime::Config::new();
     config.wasm_component_model(true);
-    if mode == StoreMode::Concurrent {
-        config.wasm_component_model_async(true);
-    }
-    config.concurrency_support(mode == StoreMode::Concurrent);
+    config.wasm_component_model_async(true);
+    config.concurrency_support(true);
     config.gc_support(true);
     config.wasm_gc(true);
     config.wasm_exceptions(true);
@@ -382,50 +376,34 @@ impl PluginRuntime {
         let cache_dir = plugins_dir.join("cache");
         let _ = fs::create_dir_all(&cache_dir);
 
-        let engine_p2 = new_engine(&cache_dir, StoreMode::Sequential)?;
-        let engine_p3 = new_engine(&cache_dir, StoreMode::Concurrent)?;
-        let linker_p2 = setup_linker(&engine_p2, StoreMode::Sequential)
-            .map_err(PluginInitError::LinkerSetupFailed)?;
-        let linker_p3 = setup_linker(&engine_p3, StoreMode::Concurrent)
-            .map_err(PluginInitError::LinkerSetupFailed)?;
+        let engine = new_engine(&cache_dir)?;
+        let linker = setup_linker(&engine).map_err(PluginInitError::LinkerSetupFailed)?;
         let reentry = LegacySyncReentry::new();
         let handle = tokio::runtime::Handle::current();
         let spawner = Arc::new(TokioSpawner::new(handle.clone()));
         let task_scheduler = Arc::new(PluginTaskScheduler::new(handle));
 
         Ok(Self {
-            engine_p2,
-            engine_p3,
+            engine,
             cache_dir,
-            linker_p2,
-            linker_p3,
+            linker,
             reentry,
             spawner,
             task_scheduler,
         })
     }
 
-    fn load_or_compile_component(
-        &self,
-        engine: &Engine,
-        mode: StoreMode,
-        wasm_bytes: &[u8],
-    ) -> Result<Component, PluginInitError> {
+    fn load_or_compile_component(&self, wasm_bytes: &[u8]) -> Result<Component, PluginInitError> {
         let _ = fs::create_dir_all(&self.cache_dir);
         let hash = sha256_hex(wasm_bytes);
-        let mode_tag = match mode {
-            StoreMode::Sequential => "p2",
-            StoreMode::Concurrent => "p3",
-        };
-        let cache_path = self.cache_dir.join(format!(
-            "{hash}-{mode_tag}-{}.cwasm",
-            env!("CARGO_PKG_VERSION")
-        ));
+        let cache_path = self
+            .cache_dir
+            .join(format!("{hash}-{}.cwasm", env!("CARGO_PKG_VERSION")));
 
         if cache_path.exists() {
-            // SAFETY: Cache artifact is keyed by SHA-256 of the clean WASM bytes, store mode, and
+            // SAFETY: Cache artifact is keyed by SHA-256 of the clean WASM bytes and the
             // Vine version, and Wasmtime additionally validates engine/target compatibility headers.
-            match unsafe { Component::deserialize_file(engine, &cache_path) } {
+            match unsafe { Component::deserialize_file(&self.engine, &cache_path) } {
                 Ok(component) => return Ok(component),
                 Err(_) => {
                     let _ = fs::remove_file(&cache_path);
@@ -433,7 +411,7 @@ impl PluginRuntime {
             }
         }
 
-        let component = Component::new(engine, wasm_bytes)
+        let component = Component::new(&self.engine, wasm_bytes)
             .map_err(PluginInitError::ComponentCompilationFailed)?;
         if let Ok(serialized) = component
             .serialize()
@@ -494,19 +472,10 @@ impl PluginRuntime {
             ));
         }
 
-        let store_mode = if names.wasi_p3_import.is_some() {
-            StoreMode::Concurrent
-        } else {
-            StoreMode::Sequential
-        };
-        let (engine, linker) = match store_mode {
-            StoreMode::Sequential => (&self.engine_p2, &self.linker_p2),
-            StoreMode::Concurrent => (&self.engine_p3, &self.linker_p3),
-        };
+        let component = self.load_or_compile_component(&wasm_bytes)?;
 
-        let component = self.load_or_compile_component(engine, store_mode, &wasm_bytes)?;
-
-        let instance_pre = linker
+        let instance_pre = self
+            .linker
             .instantiate_pre(&component)
             .map_err(PluginInitError::InstantiationFailed)?;
 
@@ -520,8 +489,8 @@ impl PluginRuntime {
             .to_string();
 
         let mut store = Store::new(
-            engine,
-            PluginHostState::new(fallback_name, PathBuf::new(), proxy, store_mode),
+            &self.engine,
+            PluginHostState::new(fallback_name, PathBuf::new(), proxy),
         );
         store.limiter(|state| &mut state.limits);
 
@@ -535,7 +504,6 @@ impl PluginRuntime {
             store,
             self.reentry.clone(),
             Arc::clone(&self.spawner) as Arc<dyn pumpkin_plugin_runtime::RuntimeSpawner>,
-            store_mode,
         )
         .await
         .map_err(PluginInitError::InstantiationFailed)?;
