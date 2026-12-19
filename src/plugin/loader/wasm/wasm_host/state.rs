@@ -13,7 +13,6 @@ use crate::config::Config;
 use crate::plugin::PluginManager;
 use crate::plugin::api::{EventPriority, EventType, PluginContext};
 use crate::plugin::loader::wasm::wasm_host::WasmPlugin;
-use crate::plugin::loader::wasm::wasm_host::concurrent_store::StoreMode;
 use crate::session::{PlayerAction, PlayerSession, SessionManager};
 
 use super::wit;
@@ -91,13 +90,12 @@ pub struct PluginHostState {
     pub plugin_name: String,
     pub data_folder: PathBuf,
     pub permissions: Vec<String>,
-    pub store_mode: StoreMode,
     pub plugin: Option<Weak<WasmPlugin>>,
 }
 
 impl Default for PluginHostState {
     fn default() -> Self {
-        Self::new(String::new(), PathBuf::new(), None, StoreMode::Sequential)
+        Self::new(String::new(), PathBuf::new(), None)
     }
 }
 
@@ -107,7 +105,6 @@ impl PluginHostState {
         plugin_name: String,
         data_folder: PathBuf,
         proxy: Option<ProxyPluginContext>,
-        store_mode: StoreMode,
     ) -> Self {
         Self {
             wasi_ctx: WasiCtxBuilder::new()
@@ -122,7 +119,6 @@ impl PluginHostState {
             plugin_name,
             data_folder,
             permissions: Vec::new(),
-            store_mode,
             plugin: None,
         }
     }
@@ -458,14 +454,14 @@ impl wit::vine::plugin::proxy::HostWithStore<PluginHostState> for HasSelf<Plugin
         mut host: Access<'_, PluginHostState, Self>,
         command: String,
     ) -> wasmtime::Result<bool> {
-        let (plugin, proxy_opt, store_mode) = {
+        let (plugin, proxy_opt) = {
             let state = host.get();
             let plugin = state
                 .plugin
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .ok_or_else(|| wasmtime::Error::msg("Plugin reference is no longer valid"))?;
-            (plugin, state.proxy.clone(), state.store_mode)
+            (plugin, state.proxy.clone())
         };
 
         let Some(proxy) = proxy_opt else {
@@ -484,10 +480,7 @@ impl wit::vine::plugin::proxy::HostWithStore<PluginHostState> for HasSelf<Plugin
                 .is_ok()
         };
 
-        match store_mode {
-            StoreMode::Sequential => plugin.store.pump_blocking(&mut host, run).await,
-            StoreMode::Concurrent => plugin.store.spawn_blocking_in_active_context(run).await,
-        }
+        plugin.store.spawn_blocking_in_active_context(run).await
     }
 }
 
@@ -533,19 +526,14 @@ impl wit::vine::plugin::ipc::HostWithStore<PluginHostState> for HasSelf<PluginHo
         target_plugin: String,
         message: Vec<u8>,
     ) -> wasmtime::Result<Result<Vec<u8>, String>> {
-        let (plugin, sender_name, proxy_opt, store_mode) = {
+        let (plugin, sender_name, proxy_opt) = {
             let state = host.get();
             let plugin = state
                 .plugin
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .ok_or_else(|| wasmtime::Error::msg("Plugin reference is no longer valid"))?;
-            (
-                plugin,
-                state.plugin_name.clone(),
-                state.proxy.clone(),
-                state.store_mode,
-            )
+            (plugin, state.plugin_name.clone(), state.proxy.clone())
         };
 
         let Some(proxy) = proxy_opt else {
@@ -555,10 +543,7 @@ impl wit::vine::plugin::ipc::HostWithStore<PluginHostState> for HasSelf<PluginHo
         let fut = proxy
             .plugin_manager
             .send_ipc_message(&sender_name, &target_plugin, &message);
-        match store_mode {
-            StoreMode::Sequential => plugin.store.pump_reentry(&mut host, fut).await,
-            StoreMode::Concurrent => plugin.store.in_active_context(fut).await,
-        }
+        plugin.store.in_active_context(fut).await
     }
 }
 
