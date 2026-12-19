@@ -14,6 +14,8 @@ pub enum AuthError {
     DecryptError(String),
     #[error("Verify token mismatch")]
     VerifyTokenMismatch,
+    #[error("player has not joined this server through Mojang's session service")]
+    NotJoined,
     #[error("Mojang authentication failed (status: {0})")]
     MojangAuthFailed(u16),
     #[error("Failed to contact Mojang session service: {0}")]
@@ -120,6 +122,25 @@ impl Authenticator {
         Self { client }
     }
 
+    fn has_joined_url(
+        username: &str,
+        server_hash: &str,
+        client_ip: &IpAddr,
+        prevent_proxy_connections: bool,
+    ) -> reqwest::Url {
+        let mut url =
+            reqwest::Url::parse("https://sessionserver.mojang.com/session/minecraft/hasJoined")
+                .expect("static URL is valid");
+        url.query_pairs_mut()
+            .append_pair("username", username)
+            .append_pair("serverId", server_hash);
+        if prevent_proxy_connections && !client_ip.is_loopback() {
+            url.query_pairs_mut()
+                .append_pair("ip", &client_ip.to_string());
+        }
+        url
+    }
+
     /// Authenticate a player with Mojang's session servers
     pub async fn authenticate(
         &self,
@@ -128,19 +149,14 @@ impl Authenticator {
         client_ip: &IpAddr,
         prevent_proxy_connections: bool,
     ) -> Result<AuthenticatedPlayer, AuthError> {
-        let url = if prevent_proxy_connections && !client_ip.is_loopback() {
-            format!(
-                "https://sessionserver.mojang.com/session/minecraft/hasJoined?username={username}&serverId={server_hash}&ip={client_ip}"
-            )
-        } else {
-            format!(
-                "https://sessionserver.mojang.com/session/minecraft/hasJoined?username={username}&serverId={server_hash}"
-            )
-        };
+        let url = Self::has_joined_url(username, server_hash, client_ip, prevent_proxy_connections);
 
         debug!("Querying Mojang authentication service for '{}'", username);
-        let resp = self.client.get(&url).send().await?;
+        let resp = self.client.get(url).send().await?;
 
+        if resp.status() == reqwest::StatusCode::NO_CONTENT {
+            return Err(AuthError::NotJoined);
+        }
         if !resp.status().is_success() {
             error!(
                 "Mojang authentication failed for '{}': status {}",
@@ -170,5 +186,20 @@ impl Authenticator {
             username: data.name,
             properties,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_joined_url_encodes_the_username() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let url = Authenticator::has_joined_url("evil&ip=1.1.1.1", "-1a2b", &ip, true);
+        assert_eq!(
+            url.query(),
+            Some("username=evil%26ip%3D1.1.1.1&serverId=-1a2b&ip=203.0.113.7")
+        );
     }
 }

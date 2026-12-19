@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use crate::auth::{AuthenticatedPlayer, Authenticator, KeyStore};
+use crate::auth::{AuthError, AuthenticatedPlayer, Authenticator, KeyStore};
 use crate::backend::{BackendBridge, Router};
 use crate::command::CommandDispatcher;
 use crate::config::Config;
@@ -381,6 +381,13 @@ impl ClientHandler {
             let mut aes_key = [0u8; 16];
             aes_key.copy_from_slice(&shared_secret);
 
+            decoder
+                .set_encryption(&aes_key)
+                .map_err(|e| ClientError::DecodeError(e.to_string()))?;
+            encoder
+                .set_encryption(&aes_key)
+                .map_err(|e| ClientError::EncodeError(e.to_string()))?;
+
             let server_hash = self.keystore.auth_digest("", &shared_secret);
 
             let auth_player = match self
@@ -399,22 +406,16 @@ impl ClientHandler {
                         "[{}] Mojang authentication failed for '{}': {}",
                         self.peer_addr, username, e
                     );
-                    Self::kick(
-                        encoder,
-                        client_version,
-                        "Failed to verify username with Mojang session servers! Please try again later.",
-                    )
-                    .await?;
+                    let reason = match e {
+                        AuthError::NotJoined => "Failed to verify username!",
+                        _ => {
+                            "Failed to verify username with Mojang session servers! Please try again later."
+                        }
+                    };
+                    Self::kick(encoder, client_version, reason).await?;
                     return Err(ClientError::AuthError(e.to_string()));
                 }
             };
-
-            decoder
-                .set_encryption(&aes_key)
-                .map_err(|e| ClientError::DecodeError(e.to_string()))?;
-            encoder
-                .set_encryption(&aes_key)
-                .map_err(|e| ClientError::EncodeError(e.to_string()))?;
 
             debug!(
                 "[{}] Stream encryption enabled for player '{}' ({})",
