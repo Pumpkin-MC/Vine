@@ -113,6 +113,7 @@ pub const COMMAND_SUGGESTIONS: PacketIds = PacketIds(&[
     (762, 15),
     (764, 16),
     (770, 15),
+    (778, 16),
 ]);
 pub const COMMANDS: PacketIds = PacketIds(&[
     (393, 17),
@@ -125,6 +126,7 @@ pub const COMMANDS: PacketIds = PacketIds(&[
     (762, 16),
     (764, 17),
     (770, 16),
+    (778, 17),
 ]);
 pub const DISCONNECT: PacketIds = PacketIds(&[
     (4, 64),
@@ -143,6 +145,7 @@ pub const DISCONNECT: PacketIds = PacketIds(&[
     (766, 29),
     (770, 28),
     (773, 32),
+    (778, 33),
 ]);
 pub const SYSTEM_CHAT: PacketIds = PacketIds(&[
     (4, 2),
@@ -163,6 +166,7 @@ pub const SYSTEM_CHAT: PacketIds = PacketIds(&[
     (773, 119),
     (775, 121),
     (777, 124),
+    (778, 125),
 ]);
 pub const CLIENTBOUND_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[
     (47, 63),
@@ -180,6 +184,7 @@ pub const CLIENTBOUND_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[
     (764, 24),
     (766, 25),
     (770, 24),
+    (778, 25),
 ]);
 pub const START_CONFIGURATION: PacketIds = PacketIds(&[
     (764, 101),
@@ -190,9 +195,16 @@ pub const START_CONFIGURATION: PacketIds = PacketIds(&[
     (773, 116),
     (775, 118),
     (777, 120),
+    (778, 121),
 ]);
-pub const TRANSFER: PacketIds =
-    PacketIds(&[(766, 115), (768, 122), (773, 127), (775, 129), (777, 132)]);
+pub const TRANSFER: PacketIds = PacketIds(&[
+    (766, 115),
+    (768, 122),
+    (773, 127),
+    (775, 129),
+    (777, 132),
+    (778, 133),
+]);
 
 #[cfg(test)]
 mod tests {
@@ -214,7 +226,7 @@ mod tests {
     #[test]
     fn newest_ids_match_pumpkin() {
         fn check<P: MultiVersionJavaPacket>(ids: PacketIds) {
-            let newest = JavaMinecraftVersion::V_26_3;
+            let newest = JavaMinecraftVersion::V_26_4;
             assert_eq!(
                 ids.get(newest),
                 Some(P::to_id(newest)),
