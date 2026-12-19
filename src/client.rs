@@ -324,9 +324,23 @@ impl ClientHandler {
         );
 
         let authenticated_player = if self.config.server.online_mode {
+            if client_version >= JavaMinecraftVersion::V_26_4 {
+                warn!(
+                    "[{}] Rejecting '{}': online-mode login for {:?} is not supported yet",
+                    self.peer_addr, username, client_version
+                );
+                Self::kick(
+                    encoder,
+                    client_version,
+                    "This proxy does not support your Minecraft version yet.",
+                )
+                .await?;
+                return Ok(None);
+            }
+
             let verify_token: [u8; 4] = rand::random();
             let encryption_request =
-                CEncryptionRequest::new("", self.keystore.public_key_der(), &verify_token, true);
+                CEncryptionRequest::new(0, "", self.keystore.public_key_der(), &verify_token, true);
 
             let enc_req_bytes = encryption_request
                 .serialize_packet(&client_version)
@@ -348,10 +362,19 @@ impl ClientHandler {
             let mut enc_resp_bytes = &raw_enc_resp.payload[..];
             let enc_resp = SEncryptionResponse::read(&mut enc_resp_bytes, &client_version)
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
+            let SEncryptionResponse::Rsa {
+                shared_secret: encrypted_secret,
+                verify_token: encrypted_token,
+            } = enc_resp
+            else {
+                return Err(ClientError::DecodeError(
+                    "Unexpected key exchange response".to_string(),
+                ));
+            };
 
             let decrypted_token = self
                 .keystore
-                .decrypt(&enc_resp.verify_token)
+                .decrypt(&encrypted_token)
                 .map_err(|e| ClientError::AuthError(e.to_string()))?;
 
             if decrypted_token != verify_token {
@@ -365,7 +388,7 @@ impl ClientHandler {
 
             let shared_secret = self
                 .keystore
-                .decrypt(&enc_resp.shared_secret)
+                .decrypt(&encrypted_secret)
                 .map_err(|e| ClientError::AuthError(e.to_string()))?;
 
             if shared_secret.len() != 16 {
@@ -382,10 +405,10 @@ impl ClientHandler {
             aes_key.copy_from_slice(&shared_secret);
 
             decoder
-                .set_encryption(&aes_key)
+                .set_encryption(&aes_key, &aes_key)
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
             encoder
-                .set_encryption(&aes_key)
+                .set_encryption(&aes_key, &aes_key)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
 
             let server_hash = self.keystore.auth_digest("", &shared_secret);
