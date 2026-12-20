@@ -4,17 +4,32 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::{NetworkWriteExt, WritingError};
 use pumpkin_util::version::JavaMinecraftVersion;
 
+use crate::protocol::{PacketKind, ProtocolVersion};
+
 #[derive(Clone, Copy)]
-pub struct PacketIds(&'static [(i32, i32)]);
+pub struct PacketIds {
+    kind: PacketKind,
+    since: u32,
+}
 
 impl PacketIds {
+    const fn new(kind: PacketKind) -> Self {
+        Self { kind, since: 0 }
+    }
+
+    const fn since(kind: PacketKind, protocol: u32) -> Self {
+        Self {
+            kind,
+            since: protocol,
+        }
+    }
+
     pub fn get(self, version: JavaMinecraftVersion) -> Option<i32> {
-        let protocol = version.protocol_version();
-        self.0
-            .iter()
-            .rev()
-            .find(|(first, _)| *first <= protocol)
-            .map(|(_, id)| *id)
+        let protocol = u32::try_from(version.protocol_version()).ok()?;
+        if protocol < self.since {
+            return None;
+        }
+        self.kind.id(ProtocolVersion(protocol))
     }
 
     pub fn serialize(
@@ -32,179 +47,31 @@ impl PacketIds {
     }
 }
 
-pub const CONFIG_CLIENT_INFORMATION: PacketIds = PacketIds(&[(764, 0)]);
-pub const CONFIG_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[(764, 1), (766, 2)]);
-pub const CONFIG_FINISH_ACK: PacketIds = PacketIds(&[(764, 2), (766, 3)]);
-pub const CONFIG_DISCONNECT: PacketIds = PacketIds(&[(764, 1), (766, 2)]);
+pub const CONFIG_CLIENT_INFORMATION: PacketIds =
+    PacketIds::new(PacketKind::ConfigClientInformation);
+pub const CONFIG_CUSTOM_PAYLOAD: PacketIds =
+    PacketIds::new(PacketKind::ConfigServerboundPluginMessage);
+pub const CONFIG_FINISH_ACK: PacketIds = PacketIds::new(PacketKind::ConfigFinishAck);
+pub const CONFIG_DISCONNECT: PacketIds = PacketIds::new(PacketKind::ConfigDisconnect);
 
-pub const CONFIGURATION_ACK: PacketIds =
-    PacketIds(&[(764, 11), (766, 12), (768, 14), (771, 15), (775, 16)]);
-pub const CLIENT_INFORMATION: PacketIds = PacketIds(&[
-    (4, 21),
-    (107, 4),
-    (335, 5),
-    (338, 4),
-    (477, 5),
-    (759, 7),
-    (760, 8),
-    (761, 7),
-    (762, 8),
-    (764, 9),
-    (766, 10),
-    (768, 12),
-    (771, 13),
-    (775, 14),
-]);
-pub const CHAT_COMMAND: PacketIds = PacketIds(&[(759, 3), (760, 4), (768, 5), (771, 6), (775, 7)]);
-pub const CHAT_MESSAGE: PacketIds = PacketIds(&[
-    (4, 1),
-    (107, 2),
-    (335, 3),
-    (338, 2),
-    (477, 3),
-    (759, 4),
-    (760, 5),
-    (766, 6),
-    (768, 7),
-    (771, 8),
-    (775, 9),
-]);
-pub const SERVERBOUND_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[
-    (4, 23),
-    (107, 9),
-    (335, 10),
-    (338, 9),
-    (393, 10),
-    (477, 11),
-    (755, 10),
-    (759, 12),
-    (760, 13),
-    (761, 12),
-    (762, 13),
-    (764, 15),
-    (765, 16),
-    (766, 18),
-    (768, 20),
-    (771, 21),
-    (775, 22),
-]);
-pub const COMMAND_SUGGESTION: PacketIds = PacketIds(&[
-    (393, 5),
-    (477, 6),
-    (759, 8),
-    (760, 9),
-    (761, 8),
-    (762, 9),
-    (764, 10),
-    (766, 11),
-    (768, 13),
-    (771, 14),
-    (775, 15),
-]);
+pub const CONFIGURATION_ACK: PacketIds = PacketIds::new(PacketKind::ConfigurationAcknowledged);
+pub const CLIENT_INFORMATION: PacketIds = PacketIds::new(PacketKind::ClientInformation);
+pub const CHAT_COMMAND: PacketIds = PacketIds::new(PacketKind::ChatCommand);
+pub const CHAT_MESSAGE: PacketIds = PacketIds::new(PacketKind::ChatMessage);
+pub const SERVERBOUND_CUSTOM_PAYLOAD: PacketIds =
+    PacketIds::new(PacketKind::ServerboundPluginMessage);
+pub const COMMAND_SUGGESTION: PacketIds =
+    PacketIds::since(PacketKind::CommandSuggestionRequest, 393);
 
-pub const COMMAND_SUGGESTIONS: PacketIds = PacketIds(&[
-    (393, 16),
-    (573, 17),
-    (735, 16),
-    (751, 15),
-    (755, 17),
-    (759, 14),
-    (761, 13),
-    (762, 15),
-    (764, 16),
-    (770, 15),
-    (778, 16),
-]);
-pub const COMMANDS: PacketIds = PacketIds(&[
-    (393, 17),
-    (573, 18),
-    (735, 17),
-    (751, 16),
-    (755, 18),
-    (759, 15),
-    (761, 14),
-    (762, 16),
-    (764, 17),
-    (770, 16),
-    (778, 17),
-]);
-pub const DISCONNECT: PacketIds = PacketIds(&[
-    (4, 64),
-    (107, 26),
-    (393, 27),
-    (477, 26),
-    (573, 27),
-    (735, 26),
-    (751, 25),
-    (755, 26),
-    (759, 23),
-    (760, 25),
-    (761, 23),
-    (762, 26),
-    (764, 27),
-    (766, 29),
-    (770, 28),
-    (773, 32),
-    (778, 33),
-]);
-pub const SYSTEM_CHAT: PacketIds = PacketIds(&[
-    (4, 2),
-    (107, 15),
-    (393, 14),
-    (573, 15),
-    (735, 14),
-    (755, 15),
-    (759, 95),
-    (760, 98),
-    (761, 96),
-    (762, 100),
-    (764, 103),
-    (765, 105),
-    (766, 108),
-    (768, 115),
-    (770, 114),
-    (773, 119),
-    (775, 121),
-    (777, 124),
-    (778, 125),
-]);
-pub const CLIENTBOUND_CUSTOM_PAYLOAD: PacketIds = PacketIds(&[
-    (47, 63),
-    (107, 24),
-    (393, 25),
-    (477, 24),
-    (573, 25),
-    (735, 24),
-    (751, 23),
-    (755, 24),
-    (759, 21),
-    (760, 22),
-    (761, 21),
-    (762, 23),
-    (764, 24),
-    (766, 25),
-    (770, 24),
-    (778, 25),
-]);
-pub const START_CONFIGURATION: PacketIds = PacketIds(&[
-    (764, 101),
-    (765, 103),
-    (766, 105),
-    (768, 112),
-    (770, 111),
-    (773, 116),
-    (775, 118),
-    (777, 120),
-    (778, 121),
-]);
-pub const TRANSFER: PacketIds = PacketIds(&[
-    (766, 115),
-    (768, 122),
-    (773, 127),
-    (775, 129),
-    (777, 132),
-    (778, 133),
-]);
+pub const COMMAND_SUGGESTIONS: PacketIds =
+    PacketIds::since(PacketKind::CommandSuggestionsResponse, 393);
+pub const COMMANDS: PacketIds = PacketIds::new(PacketKind::Commands);
+pub const DISCONNECT: PacketIds = PacketIds::new(PacketKind::PlayDisconnect);
+pub const SYSTEM_CHAT: PacketIds = PacketIds::new(PacketKind::SystemChat);
+pub const CLIENTBOUND_CUSTOM_PAYLOAD: PacketIds =
+    PacketIds::since(PacketKind::ClientboundPluginMessage, 47);
+pub const START_CONFIGURATION: PacketIds = PacketIds::new(PacketKind::StartConfiguration);
+pub const TRANSFER: PacketIds = PacketIds::new(PacketKind::Transfer);
 
 #[cfg(test)]
 mod tests {
