@@ -159,6 +159,13 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
         let (data_len, at) = self.unwrap_frame(&frame)?;
         let body = frame.slice(at..);
         if data_len == 0 {
+            if body.len() > self.max_data {
+                return Err(ProtocolError::Malformed(format!(
+                    "packet of {} bytes exceeds the limit of {}",
+                    body.len(),
+                    self.max_data
+                )));
+            }
             return RawPacket::parse(body);
         }
 
@@ -224,6 +231,12 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
     }
 
     pub fn queue(&mut self, packet: &[u8]) -> Result<(), ProtocolError> {
+        if packet.len() > MAX_PACKET_DATA_LEN {
+            return Err(ProtocolError::Encode(format!(
+                "packet of {} bytes exceeds the maximum packet size",
+                packet.len()
+            )));
+        }
         let start = self.out.len();
         match self.compression {
             Some((threshold, level)) if packet.len() >= threshold => {
