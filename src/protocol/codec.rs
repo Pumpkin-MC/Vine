@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use aes::cipher::KeyIvInit;
 use bytes::{Buf, Bytes, BytesMut};
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
@@ -15,19 +17,54 @@ const QUIET_WRITES: u8 = 8;
 type Encryptor = cfb8::Encryptor<aes::Aes128>;
 type Decryptor = cfb8::Decryptor<aes::Aes128>;
 
-fn deflate(data: &[u8], level: u32) -> Result<Vec<u8>, ProtocolError> {
-    let mut state = Compress::new(Compression::new(level), true);
-    let mut out = Vec::new();
-    loop {
-        out.reserve(data.len() / 2 + 64);
-        let read = state.total_in() as usize;
-        let status = state
-            .compress_vec(&data[read..], &mut out, FlushCompress::Finish)
-            .map_err(|e| ProtocolError::Encode(format!("zlib: {e}")))?;
-        if status == Status::StreamEnd {
-            return Ok(out);
+struct Deflater {
+    level: u32,
+    state: Compress,
+    out: Vec<u8>,
+}
+
+thread_local! {
+    static DEFLATER: RefCell<Option<Deflater>> = const { RefCell::new(None) };
+    static INFLATER: RefCell<Option<Decompress>> = const { RefCell::new(None) };
+}
+
+fn deflate<T>(data: &[u8], level: u32, f: impl FnOnce(&[u8]) -> T) -> Result<T, ProtocolError> {
+    DEFLATER.with_borrow_mut(|slot| {
+        let deflater = match slot {
+            Some(d) if d.level == level => d,
+            _ => slot.insert(Deflater {
+                level,
+                state: Compress::new(Compression::new(level), true),
+                out: Vec::new(),
+            }),
+        };
+        deflater.state.reset();
+        deflater.out.clear();
+        loop {
+            deflater.out.reserve(data.len() / 2 + 64);
+            let read = deflater.state.total_in() as usize;
+            let status = deflater
+                .state
+                .compress_vec(&data[read..], &mut deflater.out, FlushCompress::Finish)
+                .map_err(|e| ProtocolError::Encode(format!("zlib: {e}")))?;
+            if status == Status::StreamEnd {
+                break;
+            }
         }
-    }
+        let result = f(&deflater.out);
+        if deflater.out.capacity() > MAX_PREALLOC * 4 {
+            deflater.out = Vec::new();
+        }
+        Ok(result)
+    })
+}
+
+fn with_inflater<T>(f: impl FnOnce(&mut Decompress) -> T) -> T {
+    INFLATER.with_borrow_mut(|slot| {
+        let inflater = slot.get_or_insert_with(|| Decompress::new(true));
+        inflater.reset(true);
+        f(inflater)
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -171,22 +208,23 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
 
         let limit = data_len + 1;
         let mut data = Vec::with_capacity(data_len.min(MAX_PREALLOC));
-        let mut inflater = Decompress::new(true);
-        loop {
-            if data.len() == data.capacity() {
-                data.reserve_exact((limit - data.len()).min(MAX_PREALLOC));
+        with_inflater(|inflater| -> Result<(), ProtocolError> {
+            loop {
+                if data.len() == data.capacity() {
+                    data.reserve_exact((limit - data.len()).min(MAX_PREALLOC));
+                }
+                let (read, written) = (inflater.total_in() as usize, data.len());
+                let status = inflater
+                    .decompress_vec(&body[read..], &mut data, FlushDecompress::None)
+                    .map_err(|e| ProtocolError::Malformed(format!("invalid zlib data: {e}")))?;
+                if status == Status::StreamEnd
+                    || data.len() >= limit
+                    || (inflater.total_in() as usize, data.len()) == (read, written)
+                {
+                    return Ok(());
+                }
             }
-            let (read, written) = (inflater.total_in() as usize, data.len());
-            let status = inflater
-                .decompress_vec(&body[read..], &mut data, FlushDecompress::None)
-                .map_err(|e| ProtocolError::Malformed(format!("invalid zlib data: {e}")))?;
-            if status == Status::StreamEnd
-                || data.len() >= limit
-                || (inflater.total_in() as usize, data.len()) == (read, written)
-            {
-                break;
-            }
-        }
+        })?;
         if data.len() != data_len {
             return Err(ProtocolError::Malformed(format!(
                 "decompressed {} bytes but the header announced {data_len}",
@@ -241,11 +279,12 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
         match self.compression {
             Some((threshold, level)) if packet.len() >= threshold => {
                 let data_len = packet.len() as i32;
-                let compressed = deflate(packet, level)?;
-                self.write_frame(varint_len(data_len) + compressed.len(), |out| {
-                    out.write_varint(data_len);
-                    out.extend_from_slice(&compressed);
-                })?;
+                deflate(packet, level, |compressed| {
+                    self.write_frame(varint_len(data_len) + compressed.len(), |out| {
+                        out.write_varint(data_len);
+                        out.extend_from_slice(compressed);
+                    })
+                })??;
             }
             Some(_) => {
                 self.write_frame(1 + packet.len(), |out| {
