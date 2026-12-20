@@ -3,12 +3,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
+use crate::protocol::{PacketReader, PacketWriter};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::login::{
     CEncryptionRequest, CLoginDisconnect, CSetCompression,
 };
-use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-use pumpkin_protocol::java::packet_encoder::TCPNetworkEncoder;
 use pumpkin_protocol::java::server::handshake::SHandShake;
 use pumpkin_protocol::java::server::login::{SEncryptionResponse, SLoginStart};
 use pumpkin_protocol::java::server::status::SStatusPingRequest;
@@ -97,16 +96,15 @@ impl ClientHandler {
         let (read_half, write_half) = stream.into_split();
         let reader =
             BufReader::with_capacity(IO_BUFFER_SIZE, PrefixedRead::new(read_half, leftover_bytes));
-        let mut decoder = TCPNetworkDecoder::new(reader);
-        let mut encoder =
-            TCPNetworkEncoder::new(BufWriter::with_capacity(IO_BUFFER_SIZE, write_half));
+        let mut decoder = PacketReader::new(reader);
+        let mut encoder = PacketWriter::new(BufWriter::with_capacity(IO_BUFFER_SIZE, write_half));
 
         let handshake_timeout =
             Duration::from_secs(self.config.network.client_handshake_timeout_secs);
         let raw_handshake = tokio::select! {
             biased;
             _ = shutdown_rx.recv() => return Ok(()),
-            res = timeout(handshake_timeout, decoder.get_raw_packet()) => res,
+            res = timeout(handshake_timeout, decoder.read_packet()) => res,
         }
         .map_err(|_| ClientError::Timeout)?
         .map_err(|e| ClientError::DecodeError(e.to_string()))?;
@@ -163,14 +161,14 @@ impl ClientHandler {
 
     async fn handle_status(
         &self,
-        decoder: &mut TCPNetworkDecoder<ClientReader>,
-        encoder: &mut TCPNetworkEncoder<ClientWriter>,
+        decoder: &mut PacketReader<ClientReader>,
+        encoder: &mut PacketWriter<ClientWriter>,
         client_version: JavaMinecraftVersion,
         virtual_host: &str,
     ) -> Result<(), ClientError> {
         let status_timeout = Duration::from_secs(self.config.network.client_status_timeout_secs);
 
-        let raw_status = timeout(status_timeout, decoder.get_raw_packet())
+        let raw_status = timeout(status_timeout, decoder.read_packet())
             .await
             .map_err(|_| ClientError::Timeout)?
             .map_err(|e| ClientError::DecodeError(e.to_string()))?;
@@ -203,8 +201,7 @@ impl ClientHandler {
                 .serialize_packet(&client_version)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
-                .write_packet(status_bytes)
-                .await
+                .queue(&status_bytes)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
                 .flush()
@@ -212,7 +209,7 @@ impl ClientHandler {
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
         }
 
-        if let Ok(Ok(raw_ping)) = timeout(status_timeout, decoder.get_raw_packet()).await
+        if let Ok(Ok(raw_ping)) = timeout(status_timeout, decoder.read_packet()).await
             && raw_ping.id == 0x01
         {
             let mut ping_bytes = &raw_ping.payload[..];
@@ -221,7 +218,7 @@ impl ClientHandler {
                 let pong_bytes = pong_pkt
                     .serialize_packet(&client_version)
                     .map_err(|e| ClientError::EncodeError(e.to_string()))?;
-                let _ = encoder.write_packet(pong_bytes).await;
+                let _ = encoder.queue(&pong_bytes);
                 let _ = encoder.flush().await;
             }
         }
@@ -231,8 +228,8 @@ impl ClientHandler {
 
     async fn handle_login(
         &self,
-        mut decoder: TCPNetworkDecoder<ClientReader>,
-        mut encoder: TCPNetworkEncoder<ClientWriter>,
+        mut decoder: PacketReader<ClientReader>,
+        mut encoder: PacketWriter<ClientWriter>,
         client_version: JavaMinecraftVersion,
         virtual_host: String,
         client_ip: IpAddr,
@@ -261,15 +258,15 @@ impl ClientHandler {
 
     async fn authenticate_and_prepare_bridge(
         &self,
-        decoder: &mut TCPNetworkDecoder<ClientReader>,
-        encoder: &mut TCPNetworkEncoder<ClientWriter>,
+        decoder: &mut PacketReader<ClientReader>,
+        encoder: &mut PacketWriter<ClientWriter>,
         client_version: JavaMinecraftVersion,
         virtual_host: String,
         client_ip: IpAddr,
     ) -> Result<Option<BackendBridge>, ClientError> {
         let login_timeout = Duration::from_secs(self.config.network.client_login_timeout_secs);
 
-        let raw_login_start = timeout(login_timeout, decoder.get_raw_packet())
+        let raw_login_start = timeout(login_timeout, decoder.read_packet())
             .await
             .map_err(|_| ClientError::Timeout)?
             .map_err(|e| ClientError::DecodeError(e.to_string()))?;
@@ -346,15 +343,14 @@ impl ClientHandler {
                 .serialize_packet(&client_version)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
-                .write_packet(enc_req_bytes)
-                .await
+                .queue(&enc_req_bytes)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
                 .flush()
                 .await
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
 
-            let raw_enc_resp = timeout(login_timeout, decoder.get_raw_packet())
+            let raw_enc_resp = timeout(login_timeout, decoder.read_packet())
                 .await
                 .map_err(|_| ClientError::Timeout)?
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
@@ -405,10 +401,10 @@ impl ClientHandler {
             aes_key.copy_from_slice(&shared_secret);
 
             decoder
-                .set_encryption(&aes_key, &aes_key)
+                .enable_encryption(&aes_key)
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
             encoder
-                .set_encryption(&aes_key, &aes_key)
+                .enable_encryption(&aes_key)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
 
             let server_hash = self.keystore.auth_digest("", &shared_secret);
@@ -480,8 +476,7 @@ impl ClientHandler {
                 .serialize_packet(&client_version)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
-                .write_packet(comp_bytes)
-                .await
+                .queue(&comp_bytes)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
                 .flush()
@@ -490,7 +485,7 @@ impl ClientHandler {
 
             let comp_level = self.config.server.compression_level.clamp(0, 9) as u32;
             decoder.set_compression(comp_threshold as usize);
-            encoder.set_compression((comp_threshold as usize, comp_level));
+            encoder.set_compression(comp_threshold as usize, comp_level);
         }
 
         let (server_name, backend_cfg) = match self.router.resolve_server(&virtual_host) {
@@ -548,7 +543,7 @@ impl ClientHandler {
 
     /// Helper to send formatted CLoginDisconnect packet to client
     async fn kick(
-        encoder: &mut TCPNetworkEncoder<ClientWriter>,
+        encoder: &mut PacketWriter<ClientWriter>,
         version: JavaMinecraftVersion,
         reason: &str,
     ) -> Result<(), ClientError> {
@@ -560,7 +555,7 @@ impl ClientHandler {
         let bytes = disconnect
             .serialize_packet(&version)
             .map_err(|e| ClientError::EncodeError(e.to_string()))?;
-        let _ = encoder.write_packet(bytes).await;
+        let _ = encoder.queue(&bytes);
         let _ = encoder.flush().await;
         Ok(())
     }
