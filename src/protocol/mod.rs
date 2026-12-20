@@ -1,6 +1,21 @@
+pub mod codec;
 mod generated;
 pub mod packets;
 pub mod version;
+pub mod wire;
 
+pub use codec::{PacketReader, PacketWriter, RawPacket};
 pub use packets::PacketKind;
 pub use version::ProtocolVersion;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtocolError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("connection closed")]
+    ConnectionClosed,
+    #[error("malformed packet: {0}")]
+    Malformed(String),
+    #[error("failed to encode packet: {0}")]
+    Encode(String),
+}

@@ -2,14 +2,13 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::protocol::{PacketReader, PacketWriter};
 use bytes::Bytes;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::config::CConfigDisconnect;
 use pumpkin_protocol::java::client::play::{
     CCommandSuggestions, CPlayDisconnect, CStartConfiguration, CSystemChatMessage, CTransfer,
 };
-use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-use pumpkin_protocol::java::packet_encoder::TCPNetworkEncoder;
 use pumpkin_protocol::java::server::config::{SClientInformationConfig, SPluginMessage};
 use pumpkin_protocol::java::server::login::SLoginAcknowledged;
 use pumpkin_protocol::java::server::play::{
@@ -134,8 +133,8 @@ impl BackendBridge {
     /// Establishes connection to backend, handles login handshake, and tunnels packets
     pub async fn run<R, W>(
         self,
-        mut client_decoder: TCPNetworkDecoder<R>,
-        mut client_encoder: TCPNetworkEncoder<W>,
+        mut client_decoder: PacketReader<R>,
+        mut client_encoder: PacketWriter<W>,
         mut shutdown_rx: tokio::sync::broadcast::Receiver<()>,
     ) -> Result<(), BridgeError>
     where
@@ -205,8 +204,7 @@ impl BackendBridge {
 
         // Forward login success packet to the client
         client_encoder
-            .write_packet(success_bytes.into())
-            .await
+            .queue(&success_bytes)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         client_encoder
             .flush()
@@ -332,7 +330,7 @@ impl BackendBridge {
                     if let Ok(bytes) =
                         packet_ids::TRANSFER.serialize(&transfer, &self.client_version)
                     {
-                        let _ = client_encoder.write_packet(bytes).await;
+                        let _ = client_encoder.queue(&bytes);
                         let _ = client_encoder.flush().await;
                     }
                     info!(
@@ -399,7 +397,7 @@ impl BackendBridge {
                         if let Ok(bytes) =
                             packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
                         {
-                            let _ = client_encoder.write_packet(bytes).await;
+                            let _ = client_encoder.queue(&bytes);
                             let _ = client_encoder.flush().await;
                         }
                         continue;
@@ -417,7 +415,7 @@ impl BackendBridge {
                             if let Ok(bytes) =
                                 packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
                             {
-                                let _ = client_encoder.write_packet(bytes).await;
+                                let _ = client_encoder.queue(&bytes);
                                 let _ = client_encoder.flush().await;
                             }
                             break;
@@ -472,7 +470,7 @@ impl BackendBridge {
                             if let Ok(bytes) =
                                 packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
                             {
-                                let _ = client_encoder.write_packet(bytes).await;
+                                let _ = client_encoder.queue(&bytes);
                                 let _ = client_encoder.flush().await;
                             }
 
@@ -556,7 +554,7 @@ impl BackendBridge {
                         if let Ok(bytes) =
                             packet_ids::SYSTEM_CHAT.serialize(&chat_msg, &self.client_version)
                         {
-                            let _ = client_encoder.write_packet(bytes).await;
+                            let _ = client_encoder.queue(&bytes);
                             let _ = client_encoder.flush().await;
                         }
 
@@ -644,9 +642,9 @@ impl BackendBridge {
     async fn reconfigure_client<R, W, W2>(
         &self,
         server_name: &str,
-        client_decoder: &mut TCPNetworkDecoder<R>,
-        client_encoder: &mut TCPNetworkEncoder<W>,
-        backend_encoder: &mut TCPNetworkEncoder<W2>,
+        client_decoder: &mut PacketReader<R>,
+        client_encoder: &mut PacketWriter<W>,
+        backend_encoder: &mut PacketWriter<W2>,
         client_state: &mut ConnectionState,
     ) -> Result<(), BridgeError>
     where
@@ -665,8 +663,7 @@ impl BackendBridge {
                 .serialize(&CStartConfiguration, &self.client_version)
                 .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
             client_encoder
-                .write_packet(bytes)
-                .await
+                .queue(&bytes)
                 .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
             client_encoder
                 .flush()
@@ -678,7 +675,7 @@ impl BackendBridge {
             let wait_for_ack = async {
                 loop {
                     let packet = client_decoder
-                        .get_raw_packet()
+                        .read_packet()
                         .await
                         .map_err(|e| BridgeError::DecodeError(e.to_string()))?;
                     if Some(packet.id) == ack_id {
@@ -694,8 +691,7 @@ impl BackendBridge {
         let mut login_ack = Vec::with_capacity(1);
         let _ = VarInt(SLoginAcknowledged::to_id(self.client_version)).encode(&mut login_ack);
         backend_encoder
-            .write_packet(login_ack.into())
-            .await
+            .queue(&login_ack)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         backend_encoder
             .flush()
@@ -708,7 +704,7 @@ impl BackendBridge {
 
     /// Helper to send formatted disconnect packet to client in either play or configuration state
     async fn disconnect_client<W: AsyncWrite + Unpin>(
-        encoder: &mut TCPNetworkEncoder<W>,
+        encoder: &mut PacketWriter<W>,
         version: JavaMinecraftVersion,
         is_config_state: bool,
         reason: &str,
@@ -720,14 +716,14 @@ impl BackendBridge {
             );
             let pkt = CConfigDisconnect::new(&json_reason);
             if let Ok(bytes) = packet_ids::CONFIG_DISCONNECT.serialize(&pkt, &version) {
-                let _ = encoder.write_packet(bytes).await;
+                let _ = encoder.queue(&bytes);
                 let _ = encoder.flush().await;
             }
         } else {
             let kick_reason = crate::console::legacy_component(reason);
             let pkt = CPlayDisconnect::new(&kick_reason);
             if let Ok(bytes) = packet_ids::DISCONNECT.serialize(&pkt, &version) {
-                let _ = encoder.write_packet(bytes).await;
+                let _ = encoder.queue(&bytes);
                 let _ = encoder.flush().await;
             }
         }
@@ -793,10 +789,10 @@ impl BackendBridge {
     #[allow(clippy::too_many_arguments)]
     async fn bridge_tunnel<R1, W1, R2, W2>(
         username: &str,
-        client_decoder: &mut TCPNetworkDecoder<R1>,
-        client_encoder: &mut TCPNetworkEncoder<W1>,
-        backend_decoder: &mut TCPNetworkDecoder<R2>,
-        backend_encoder: &mut TCPNetworkEncoder<W2>,
+        client_decoder: &mut PacketReader<R1>,
+        client_encoder: &mut PacketWriter<W1>,
+        backend_decoder: &mut PacketReader<R2>,
+        backend_encoder: &mut PacketWriter<W2>,
         max_packets_per_sec: u32,
         client_version: JavaMinecraftVersion,
         client_state: &mut ConnectionState,
@@ -843,7 +839,7 @@ impl BackendBridge {
 
         let client_writer = async {
             while let Some(packet_bytes) = client_rx.recv().await {
-                if let Err(e) = client_encoder.write_packet(packet_bytes).await {
+                if let Err(e) = client_encoder.queue(&packet_bytes) {
                     debug!("Client write failed for '{}': {:?}", username, e);
                     return TunnelExit::ClientDisconnected;
                 }
@@ -852,7 +848,7 @@ impl BackendBridge {
                 for _ in 0..CLIENT_WRITE_BATCH_MAX {
                     match client_rx.try_recv() {
                         Ok(more) => {
-                            if let Err(e) = client_encoder.write_packet(more).await {
+                            if let Err(e) = client_encoder.queue(&more) {
                                 debug!("Client write failed for '{}': {:?}", username, e);
                                 return TunnelExit::ClientDisconnected;
                             }
@@ -871,7 +867,7 @@ impl BackendBridge {
         let client_to_backend = async {
             let max_packet_size = proxy_config.security.max_packet_size;
             loop {
-                match client_decoder.get_raw_packet().await {
+                match client_decoder.read_packet().await {
                     Ok(raw_packet) => {
                         if max_packet_size > 0
                             && !crate::security::Sanitizer::is_valid_packet_size(
@@ -1211,7 +1207,7 @@ impl BackendBridge {
                         let _ = VarInt(raw_packet.id).encode(&mut full_packet);
                         full_packet.extend_from_slice(&raw_packet.payload);
 
-                        if let Err(e) = backend_encoder.write_packet(full_packet.into()).await {
+                        if let Err(e) = backend_encoder.queue(&full_packet) {
                             debug!("Backend write failed for '{}': {:?}", username, e);
                             return TunnelExit::BackendDisconnected { reason: None };
                         }
@@ -1230,7 +1226,7 @@ impl BackendBridge {
 
         let backend_to_client = async {
             loop {
-                match backend_decoder.get_raw_packet().await {
+                match backend_decoder.read_packet().await {
                     Ok(raw_packet) => {
                         if Some(raw_packet.id) == play_disconnect_id {
                             let mut cur = &raw_packet.payload[..];

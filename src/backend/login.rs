@@ -1,11 +1,10 @@
 use std::time::Duration;
 
+use crate::protocol::{PacketReader, PacketWriter};
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::login::{
     CLoginDisconnect, CLoginPluginRequest, CLoginSuccess, CSetCompression,
 };
-use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-use pumpkin_protocol::java::packet_encoder::TCPNetworkEncoder;
 use pumpkin_protocol::java::server::handshake::SHandShake;
 use pumpkin_protocol::java::server::login::{SLoginPluginResponse, SLoginStart};
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
@@ -75,8 +74,8 @@ impl BackendBridge {
         active_config: &BackendConfig,
     ) -> Result<
         (
-            TCPNetworkDecoder<crate::network::BackendReader>,
-            TCPNetworkEncoder<crate::network::BackendWriter>,
+            PacketReader<crate::network::BackendReader>,
+            PacketWriter<crate::network::BackendWriter>,
             Vec<u8>,
         ),
         BridgeError,
@@ -94,11 +93,11 @@ impl BackendBridge {
         }
 
         let (backend_read, backend_write) = backend_stream.into_split();
-        let mut backend_decoder = TCPNetworkDecoder::new(tokio::io::BufReader::with_capacity(
+        let mut backend_decoder = PacketReader::new(tokio::io::BufReader::with_capacity(
             crate::network::IO_BUFFER_SIZE,
             backend_read,
         ));
-        let mut backend_encoder = TCPNetworkEncoder::new(tokio::io::BufWriter::with_capacity(
+        let mut backend_encoder = PacketWriter::new(tokio::io::BufWriter::with_capacity(
             crate::network::IO_BUFFER_SIZE,
             backend_write,
         ));
@@ -125,8 +124,7 @@ impl BackendBridge {
             .serialize_packet(&self.client_version)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         backend_encoder
-            .write_packet(handshake_bytes)
-            .await
+            .queue(&handshake_bytes)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         backend_encoder
             .flush()
@@ -141,8 +139,7 @@ impl BackendBridge {
             .serialize_packet(&self.client_version)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         backend_encoder
-            .write_packet(login_start_bytes)
-            .await
+            .queue(&login_start_bytes)
             .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
         backend_encoder
             .flush()
@@ -156,7 +153,7 @@ impl BackendBridge {
         let login_success_id = CLoginSuccess::to_id(self.client_version);
 
         loop {
-            let raw_packet = timeout(login_timeout_dur, backend_decoder.get_raw_packet())
+            let raw_packet = timeout(login_timeout_dur, backend_decoder.read_packet())
                 .await
                 .map_err(|_| BridgeError::LoginTimeout(server_name.to_string()))?
                 .map_err(|e| BridgeError::DecodeError(e.to_string()))?;
@@ -216,8 +213,7 @@ impl BackendBridge {
                         .serialize_packet(&self.client_version)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
-                        .write_packet(resp_bytes)
-                        .await
+                        .queue(&resp_bytes)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
                         .flush()
@@ -245,8 +241,7 @@ impl BackendBridge {
                         .serialize_packet(&self.client_version)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
-                        .write_packet(resp_bytes)
-                        .await
+                        .queue(&resp_bytes)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
                         .flush()
@@ -261,8 +256,7 @@ impl BackendBridge {
                         .serialize_packet(&self.client_version)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
-                        .write_packet(resp_bytes)
-                        .await
+                        .queue(&resp_bytes)
                         .map_err(|e| BridgeError::EncodeError(e.to_string()))?;
                     backend_encoder
                         .flush()
@@ -279,7 +273,7 @@ impl BackendBridge {
                 if threshold >= 0 {
                     let comp_level = self.compression_level.clamp(0, 9) as u32;
                     backend_decoder.set_compression(threshold as usize);
-                    backend_encoder.set_compression((threshold as usize, comp_level));
+                    backend_encoder.set_compression(threshold as usize, comp_level);
                 }
             } else if raw_packet.id == login_success_id {
                 debug!(
