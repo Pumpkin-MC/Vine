@@ -217,11 +217,13 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
                 let status = inflater
                     .decompress_vec(&body[read..], &mut data, FlushDecompress::None)
                     .map_err(|e| ProtocolError::Malformed(format!("invalid zlib data: {e}")))?;
-                if status == Status::StreamEnd
-                    || data.len() >= limit
-                    || (inflater.total_in() as usize, data.len()) == (read, written)
-                {
+                if status == Status::StreamEnd || data.len() >= limit {
                     return Ok(());
+                }
+                if (inflater.total_in() as usize, data.len()) == (read, written) {
+                    return Err(ProtocolError::Malformed(
+                        "zlib stream ended before its trailer".into(),
+                    ));
                 }
             }
         })?;
@@ -464,6 +466,21 @@ mod tests {
         let mut frame = Vec::new();
         frame.write_varint(10);
         frame.extend_from_slice(&[0u8; 4]);
+        let mut data = Vec::new();
+        data.write_varint(frame.len() as i32);
+        data.extend_from_slice(&frame);
+        let mut reader = PacketReader::new(&data[..]);
+        reader.set_compression(256);
+        assert!(reader.read_packet().await.is_err());
+
+        let packet = packet(0x07, &[1u8; 300]);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
+        std::io::Write::write_all(&mut encoder, &packet).unwrap();
+        let mut zlib = encoder.finish().unwrap();
+        zlib.truncate(zlib.len() - 4);
+        let mut frame = Vec::new();
+        frame.write_varint(packet.len() as i32);
+        frame.extend_from_slice(&zlib);
         let mut data = Vec::new();
         data.write_varint(frame.len() as i32);
         data.extend_from_slice(&frame);
