@@ -134,12 +134,24 @@ impl<R: AsyncRead + Unpin> PacketReader<R> {
 
     pub async fn read_frame(&mut self, keep: impl Fn(i32) -> bool) -> Result<Frame, ProtocolError> {
         let (header, len) = self.next_frame().await?;
-        let frame = self.buf.split_to(header + len).freeze();
-        let body = frame.slice(header..);
-        if keep(self.peek_id(&body)?) {
-            return Ok(Frame::Raw(frame));
+        if !keep(self.peek_id(&self.buf[header..header + len])?) {
+            let frame = self.buf.split_to(header + len).freeze();
+            return self.decode_frame(frame.slice(header..)).map(Frame::Packet);
         }
-        self.decode_frame(body).map(Frame::Packet)
+        let mut end = header + len;
+        while end < MAX_PREALLOC {
+            let Ok(Some((header, len))) = self.frame_header(end) else {
+                break;
+            };
+            let next = end + header + len;
+            if next > self.buf.len()
+                || !self.peek_id(&self.buf[end + header..next]).is_ok_and(&keep)
+            {
+                break;
+            }
+            end = next;
+        }
+        Ok(Frame::Raw(self.buf.split_to(end).freeze()))
     }
 
     async fn next_frame(&mut self) -> Result<(usize, usize), ProtocolError> {
@@ -537,7 +549,9 @@ mod tests {
         client.set_compression(256, 6);
         client.enable_encryption(&[9u8; 16]).unwrap();
         let mut raw = Vec::new();
-        for _ in &packets {
+        let mut pieces = 0;
+        while raw.len() < sent.len() {
+            pieces += 1;
             match proxy.read_frame(|id| id != 0x2A).await.unwrap() {
                 Frame::Raw(frame) => {
                     raw.extend_from_slice(&frame);
@@ -551,6 +565,7 @@ mod tests {
             }
         }
         assert_eq!(raw, sent);
+        assert_eq!(pieces, 3);
 
         let mut reader = PacketReader::new(&client.out[..]);
         reader.set_compression(256);
