@@ -176,9 +176,17 @@ pub trait WriteExt {
         self.write_slice(value);
     }
 
-    fn write_short_byte_array(&mut self, value: &[u8]) {
-        self.write_i16(value.len() as i16);
+    fn write_short_byte_array(&mut self, value: &[u8]) -> Result<(), ProtocolError> {
+        let len = i16::try_from(value.len()).map_err(|_| {
+            ProtocolError::Encode(format!(
+                "byte array of {} bytes exceeds the limit of {} bytes",
+                value.len(),
+                i16::MAX
+            ))
+        })?;
+        self.write_i16(len);
         self.write_slice(value);
+        Ok(())
     }
 }
 
