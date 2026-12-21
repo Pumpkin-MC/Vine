@@ -1,7 +1,10 @@
 use std::sync::OnceLock;
 
-use super::ProtocolVersion;
+use bytes::Bytes;
+
 use super::generated::{PACKET_IDS, RELEASES};
+use super::wire::WriteExt;
+use super::{ProtocolError, ProtocolVersion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PacketKind {
@@ -104,9 +107,70 @@ fn known_ids() -> &'static [Vec<Option<i32>>] {
     })
 }
 
+pub trait Packet: Sized {
+    const KIND: PacketKind;
+
+    fn read(buf: &mut &[u8], version: ProtocolVersion) -> Result<Self, ProtocolError>;
+
+    fn write(&self, buf: &mut Vec<u8>, version: ProtocolVersion) -> Result<(), ProtocolError>;
+}
+
+pub fn encode_packet<P: Packet>(
+    packet: &P,
+    version: ProtocolVersion,
+) -> Result<Bytes, ProtocolError> {
+    let id = P::KIND
+        .id(version)
+        .ok_or(ProtocolError::UnsupportedPacket(P::KIND, version))?;
+    let mut buf = Vec::new();
+    buf.write_varint(id);
+    packet.write(&mut buf, version)?;
+    Ok(buf.into())
+}
+
+pub fn decode_packet<P: Packet>(
+    mut payload: &[u8],
+    version: ProtocolVersion,
+) -> Result<P, ProtocolError> {
+    P::read(&mut payload, version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::wire::ReadExt;
+
+    struct Transfer(String);
+
+    impl Packet for Transfer {
+        const KIND: PacketKind = PacketKind::Transfer;
+
+        fn read(buf: &mut &[u8], _version: ProtocolVersion) -> Result<Self, ProtocolError> {
+            buf.read_string().map(Self)
+        }
+
+        fn write(&self, buf: &mut Vec<u8>, _version: ProtocolVersion) -> Result<(), ProtocolError> {
+            buf.write_string(&self.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_packets_encode_only_for_versions_that_have_them() {
+        let packet = Transfer("example.com".into());
+        let version = ProtocolVersion::V1_20_5;
+        let bytes = encode_packet(&packet, version).unwrap();
+        let mut payload = &bytes[..];
+        assert_eq!(payload.read_varint().ok(), PacketKind::Transfer.id(version));
+        let decoded: Transfer = decode_packet(payload, version).unwrap();
+        assert_eq!(decoded.0, "example.com");
+
+        let error = encode_packet(&packet, ProtocolVersion::V1_20_3).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "packet Transfer does not exist in 1.20.3-1.20.4 (protocol 765)"
+        );
+    }
 
     #[test]
     fn ids_follow_generated_runs() {
