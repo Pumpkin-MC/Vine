@@ -7,7 +7,7 @@ license = "GPL-3.0"
 description = "Rust WebAssembly Plugin SDK for the Vine Minecraft Proxy"
 
 [dependencies]
-wit-bindgen = { version = "0.63", default-features = false, features = ["macros"] }
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros"] }
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 
 [package.metadata.component]
