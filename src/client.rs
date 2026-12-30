@@ -4,14 +4,12 @@ use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use crate::protocol::packets::handshake::{Handshake, HandshakeIntent};
+use crate::protocol::packets::login::{
+    EncryptionRequest, EncryptionResponse, LoginDisconnect, LoginStart, SetCompression,
+    Verification,
+};
 use crate::protocol::packets::status::PingRequest;
 use crate::protocol::{PacketReader, PacketWriter, ProtocolVersion, decode_packet, encode_packet};
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::login::{
-    CEncryptionRequest, CLoginDisconnect, CSetCompression,
-};
-use pumpkin_protocol::java::server::login::{SEncryptionResponse, SLoginStart};
-use pumpkin_protocol::{ClientPacket, ServerPacket};
 use pumpkin_util::version::JavaMinecraftVersion;
 use thiserror::Error;
 use tokio::io::{BufReader, BufWriter};
@@ -257,17 +255,17 @@ impl ClientHandler {
         client_ip: IpAddr,
     ) -> Result<Option<BackendBridge>, ClientError> {
         let login_timeout = Duration::from_secs(self.config.network.client_login_timeout_secs);
+        let protocol = ProtocolVersion(client_version.protocol_version() as u32);
 
         let raw_login_start = timeout(login_timeout, decoder.read_packet())
             .await
             .map_err(|_| ClientError::Timeout)?
             .map_err(|e| ClientError::DecodeError(e.to_string()))?;
 
-        let mut login_start_bytes = &raw_login_start.payload[..];
-        let login_start = SLoginStart::read(&mut login_start_bytes, &client_version)
+        let login_start: LoginStart = decode_packet(&raw_login_start.payload, protocol)
             .map_err(|e| ClientError::DecodeError(e.to_string()))?;
 
-        let username = login_start.name.to_string();
+        let username = login_start.name;
 
         let mut pre_login_event = PlayerPreLoginEvent {
             client_ip: client_ip.to_string(),
@@ -328,11 +326,14 @@ impl ClientHandler {
             }
 
             let verify_token: [u8; 4] = rand::random();
-            let encryption_request =
-                CEncryptionRequest::new(0, "", self.keystore.public_key_der(), &verify_token, true);
+            let encryption_request = EncryptionRequest {
+                server_id: String::new(),
+                public_key: self.keystore.public_key_der().to_vec(),
+                verify_token: verify_token.to_vec(),
+                should_authenticate: true,
+            };
 
-            let enc_req_bytes = encryption_request
-                .serialize_packet(&client_version)
+            let enc_req_bytes = encode_packet(&encryption_request, protocol)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
                 .queue(&enc_req_bytes)
@@ -347,12 +348,11 @@ impl ClientHandler {
                 .map_err(|_| ClientError::Timeout)?
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
 
-            let mut enc_resp_bytes = &raw_enc_resp.payload[..];
-            let enc_resp = SEncryptionResponse::read(&mut enc_resp_bytes, &client_version)
+            let enc_resp: EncryptionResponse = decode_packet(&raw_enc_resp.payload, protocol)
                 .map_err(|e| ClientError::DecodeError(e.to_string()))?;
-            let SEncryptionResponse::Rsa {
+            let EncryptionResponse {
                 shared_secret: encrypted_secret,
-                verify_token: encrypted_token,
+                verification: Verification::Token(encrypted_token),
             } = enc_resp
             else {
                 return Err(ClientError::DecodeError(
@@ -463,9 +463,10 @@ impl ClientHandler {
 
         let comp_threshold = self.config.server.compression_threshold;
         if comp_threshold >= 0 {
-            let set_comp = CSetCompression::new(VarInt(comp_threshold));
-            let comp_bytes = set_comp
-                .serialize_packet(&client_version)
+            let set_comp = SetCompression {
+                threshold: comp_threshold,
+            };
+            let comp_bytes = encode_packet(&set_comp, protocol)
                 .map_err(|e| ClientError::EncodeError(e.to_string()))?;
             encoder
                 .queue(&comp_bytes)
@@ -533,7 +534,6 @@ impl ClientHandler {
         Ok(Some(bridge))
     }
 
-    /// Helper to send formatted CLoginDisconnect packet to client
     async fn kick(
         encoder: &mut PacketWriter<ClientWriter>,
         version: JavaMinecraftVersion,
@@ -543,10 +543,14 @@ impl ClientHandler {
             r#"{{"text":"[Vine Proxy] {}","color":"red"}}"#,
             reason.replace('"', "\\\"")
         );
-        let disconnect = CLoginDisconnect::new(json_reason);
-        let bytes = disconnect
-            .serialize_packet(&version)
-            .map_err(|e| ClientError::EncodeError(e.to_string()))?;
+        let disconnect = LoginDisconnect {
+            reason_json: json_reason,
+        };
+        let bytes = encode_packet(
+            &disconnect,
+            ProtocolVersion(version.protocol_version() as u32),
+        )
+        .map_err(|e| ClientError::EncodeError(e.to_string()))?;
         let _ = encoder.queue(&bytes);
         let _ = encoder.flush().await;
         Ok(())
