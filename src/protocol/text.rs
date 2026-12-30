@@ -2,7 +2,7 @@ use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use serde_json::{Map, Value};
 
-use super::wire::{ReadExt, WriteExt};
+use super::wire::{MAX_STRING_LEN, ReadExt, WriteExt};
 use super::{ProtocolError, ProtocolVersion};
 
 const MAX_JSON_LEN: usize = 262_144;
@@ -26,6 +26,14 @@ pub fn component_json(component: &TextComponent, version: ProtocolVersion) -> Va
     component.to_json_value_for_version(&JavaMinecraftVersion::from_protocol(version.0))
 }
 
+fn max_json_len(version: ProtocolVersion) -> usize {
+    if version >= ProtocolVersion::V1_13 {
+        MAX_JSON_LEN
+    } else {
+        MAX_STRING_LEN
+    }
+}
+
 pub fn write_component(
     buf: &mut Vec<u8>,
     component: &Value,
@@ -34,9 +42,10 @@ pub fn write_component(
     if version < ProtocolVersion::V1_20_3 {
         let json = component.to_string();
         let len = json.encode_utf16().count();
-        if len > MAX_JSON_LEN {
+        let max = max_json_len(version);
+        if len > max {
             return Err(ProtocolError::Encode(format!(
-                "component JSON of {len} characters exceeds the limit of {MAX_JSON_LEN}"
+                "component JSON of {len} characters exceeds the limit of {max}"
             )));
         }
         buf.write_string(&json);
@@ -52,7 +61,7 @@ pub fn write_component(
 
 pub fn read_component(buf: &mut &[u8], version: ProtocolVersion) -> Result<Value, ProtocolError> {
     if version < ProtocolVersion::V1_20_3 {
-        let raw = buf.read_string_bounded(MAX_JSON_LEN)?;
+        let raw = buf.read_string_bounded(max_json_len(version))?;
         Ok(serde_json::from_str(&raw).unwrap_or(Value::String(raw)))
     } else {
         read_nbt_root(buf)
@@ -352,8 +361,11 @@ mod tests {
         let mut buf = Vec::new();
         let long_json = Value::String("a".repeat(MAX_JSON_LEN));
         assert!(write_component(&mut buf, &long_json, ProtocolVersion::V1_20_2).is_err());
+        let legacy_json = Value::String("a".repeat(MAX_STRING_LEN));
+        assert!(write_component(&mut buf, &legacy_json, ProtocolVersion::V1_12_2).is_err());
         let long_nbt = json!({"text": "a".repeat(usize::from(u16::MAX) + 1)});
         assert!(write_component(&mut buf, &long_nbt, ProtocolVersion::V1_20_3).is_err());
         assert!(buf.is_empty());
+        write_component(&mut buf, &legacy_json, ProtocolVersion::V1_13).unwrap();
     }
 }
