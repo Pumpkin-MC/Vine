@@ -98,7 +98,9 @@ fn reject_key_exchange(
     error: fn(String) -> ProtocolError,
 ) -> Result<(), ProtocolError> {
     if version >= ProtocolVersion::V26_4 {
-        return Err(error(format!("the key exchange login of {version} is not supported yet")));
+        return Err(error(format!(
+            "the key exchange login of {version} is not supported yet"
+        )));
     }
     Ok(())
 }
