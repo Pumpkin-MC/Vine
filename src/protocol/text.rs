@@ -26,12 +26,28 @@ pub fn component_json(component: &TextComponent, version: ProtocolVersion) -> Va
     component.to_json_value_for_version(&JavaMinecraftVersion::from_protocol(version.0))
 }
 
-pub fn write_component(buf: &mut Vec<u8>, component: &Value, version: ProtocolVersion) {
+pub fn write_component(
+    buf: &mut Vec<u8>,
+    component: &Value,
+    version: ProtocolVersion,
+) -> Result<(), ProtocolError> {
     if version < ProtocolVersion::V1_20_3 {
-        buf.write_string(&component.to_string());
-    } else {
-        write_nbt_root(buf, component);
+        let json = component.to_string();
+        let len = json.encode_utf16().count();
+        if len > MAX_JSON_LEN {
+            return Err(ProtocolError::Encode(format!(
+                "component JSON of {len} characters exceeds the limit of {MAX_JSON_LEN}"
+            )));
+        }
+        buf.write_string(&json);
+        return Ok(());
     }
+    let start = buf.len();
+    let result = write_nbt_root(buf, component);
+    if result.is_err() {
+        buf.truncate(start);
+    }
+    result
 }
 
 pub fn read_component(buf: &mut &[u8], version: ProtocolVersion) -> Result<Value, ProtocolError> {
@@ -71,10 +87,10 @@ fn append_plain(component: &Value, out: &mut String) {
     }
 }
 
-fn write_nbt_root(buf: &mut Vec<u8>, value: &Value) {
+fn write_nbt_root(buf: &mut Vec<u8>, value: &Value) -> Result<(), ProtocolError> {
     let tag = tag_type(value);
     buf.push(tag);
-    write_nbt_payload(buf, tag, value);
+    write_nbt_payload(buf, tag, value)
 }
 
 fn tag_type(value: &Value) -> u8 {
@@ -91,7 +107,7 @@ fn tag_type(value: &Value) -> u8 {
     }
 }
 
-fn write_nbt_payload(buf: &mut Vec<u8>, tag: u8, value: &Value) {
+fn write_nbt_payload(buf: &mut Vec<u8>, tag: u8, value: &Value) -> Result<(), ProtocolError> {
     match value {
         Value::Null => buf.push(TAG_END),
         Value::Bool(b) => buf.push(u8::from(*b)),
@@ -100,13 +116,13 @@ fn write_nbt_payload(buf: &mut Vec<u8>, tag: u8, value: &Value) {
             TAG_LONG => buf.write_i64(n.as_i64().unwrap_or(i64::MAX)),
             _ => buf.extend_from_slice(&n.as_f64().unwrap_or_default().to_be_bytes()),
         },
-        Value::String(s) => write_nbt_string(buf, s),
+        Value::String(s) => write_nbt_string(buf, s)?,
         Value::Object(map) => {
             for (key, value) in map {
                 let tag = tag_type(value);
                 buf.push(tag);
-                write_nbt_string(buf, key);
-                write_nbt_payload(buf, tag, value);
+                write_nbt_string(buf, key)?;
+                write_nbt_payload(buf, tag, value)?;
             }
             buf.push(TAG_END);
         }
@@ -116,33 +132,38 @@ fn write_nbt_payload(buf: &mut Vec<u8>, tag: u8, value: &Value) {
                 buf.push(first);
                 buf.write_i32(items.len() as i32);
                 for item in items {
-                    write_nbt_payload(buf, first, item);
+                    write_nbt_payload(buf, first, item)?;
                 }
             } else {
                 buf.push(TAG_COMPOUND);
                 buf.write_i32(items.len() as i32);
                 for item in items {
                     if item.is_object() {
-                        write_nbt_payload(buf, TAG_COMPOUND, item);
+                        write_nbt_payload(buf, TAG_COMPOUND, item)?;
                     } else {
                         let mut wrapper = Map::new();
                         wrapper.insert(String::new(), item.clone());
-                        write_nbt_payload(buf, TAG_COMPOUND, &Value::Object(wrapper));
+                        write_nbt_payload(buf, TAG_COMPOUND, &Value::Object(wrapper))?;
                     }
                 }
             }
         }
     }
+    Ok(())
 }
 
-fn write_nbt_string(buf: &mut Vec<u8>, s: &str) {
+fn write_nbt_string(buf: &mut Vec<u8>, s: &str) -> Result<(), ProtocolError> {
     let encoded = encode_modified_utf8(s);
-    let mut len = encoded.len().min(u16::MAX as usize);
-    while len < encoded.len() && encoded[len] & 0xC0 == 0x80 {
-        len -= 1;
-    }
-    buf.write_u16(len as u16);
-    buf.extend_from_slice(&encoded[..len]);
+    let len = u16::try_from(encoded.len()).map_err(|_| {
+        ProtocolError::Encode(format!(
+            "NBT string of {} bytes exceeds the limit of {} bytes",
+            encoded.len(),
+            u16::MAX
+        ))
+    })?;
+    buf.write_u16(len);
+    buf.extend_from_slice(&encoded);
+    Ok(())
 }
 
 fn read_nbt_root(buf: &mut &[u8]) -> Result<Value, ProtocolError> {
@@ -256,6 +277,10 @@ fn encode_modified_utf8(s: &str) -> Vec<u8> {
 
 fn decode_modified_utf8(bytes: &[u8]) -> Result<String, ProtocolError> {
     let invalid = || ProtocolError::Malformed("invalid modified UTF-8 string".into());
+    let continuation = |at: usize| match bytes.get(at) {
+        Some(byte) if byte & 0xC0 == 0x80 => Ok(u16::from(byte & 0x3F)),
+        _ => Err(invalid()),
+    };
     let mut units = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -263,15 +288,10 @@ fn decode_modified_utf8(bytes: &[u8]) -> Result<String, ProtocolError> {
         let (unit, width) = if b & 0x80 == 0 {
             (u16::from(b), 1)
         } else if b & 0xE0 == 0xC0 {
-            let b2 = *bytes.get(i + 1).ok_or_else(invalid)?;
-            ((u16::from(b & 0x1F) << 6) | u16::from(b2 & 0x3F), 2)
+            ((u16::from(b & 0x1F) << 6) | continuation(i + 1)?, 2)
         } else if b & 0xF0 == 0xE0 {
-            let b2 = *bytes.get(i + 1).ok_or_else(invalid)?;
-            let b3 = *bytes.get(i + 2).ok_or_else(invalid)?;
-            (
-                (u16::from(b & 0x0F) << 12) | (u16::from(b2 & 0x3F) << 6) | u16::from(b3 & 0x3F),
-                3,
-            )
+            let high = u16::from(b & 0x0F) << 12;
+            (high | (continuation(i + 1)? << 6) | continuation(i + 2)?, 3)
         } else {
             return Err(invalid());
         };
@@ -296,7 +316,7 @@ mod tests {
             "with": [1, 2],
         });
         let mut buf = Vec::new();
-        write_component(&mut buf, &component, version);
+        write_component(&mut buf, &component, version).unwrap();
         assert_eq!(buf[0], TAG_COMPOUND);
 
         let mut cur = &buf[..];
@@ -323,5 +343,17 @@ mod tests {
         assert!(read_component(&mut cur, ProtocolVersion::V1_20_3).is_err());
         let mut cur: &[u8] = &[42];
         assert!(read_component(&mut cur, ProtocolVersion::V1_20_3).is_err());
+        let mut cur: &[u8] = &[TAG_STRING, 0x00, 0x02, 0xC2, 0x41];
+        assert!(read_component(&mut cur, ProtocolVersion::V1_20_3).is_err());
+    }
+
+    #[test]
+    fn test_write_rejects_what_readers_would_reject() {
+        let mut buf = Vec::new();
+        let long_json = Value::String("a".repeat(MAX_JSON_LEN));
+        assert!(write_component(&mut buf, &long_json, ProtocolVersion::V1_20_2).is_err());
+        let long_nbt = json!({"text": "a".repeat(usize::from(u16::MAX) + 1)});
+        assert!(write_component(&mut buf, &long_nbt, ProtocolVersion::V1_20_3).is_err());
+        assert!(buf.is_empty());
     }
 }
