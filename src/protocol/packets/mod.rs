@@ -1,4 +1,5 @@
 pub mod handshake;
+pub mod login;
 pub mod status;
 
 use std::sync::OnceLock;
@@ -149,6 +150,11 @@ mod tests {
         (PacketKind::PingRequest, &[]),
         (PacketKind::StatusResponse, &[]),
         (PacketKind::PongResponse, &[]),
+        (PacketKind::LoginStart, &[759, 760, 761, 764]),
+        (PacketKind::EncryptionRequest, &[47, 766]),
+        (PacketKind::EncryptionResponse, &[47, 759, 761]),
+        (PacketKind::SetCompression, &[47]),
+        (PacketKind::LoginDisconnect, &[]),
     ];
 
     #[test]

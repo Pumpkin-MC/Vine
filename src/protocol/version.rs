@@ -17,6 +17,7 @@ impl ProtocolVersion {
     pub const V1_20_2: Self = Self(764);
     pub const V1_20_3: Self = Self(765);
     pub const V1_20_5: Self = Self(766);
+    pub const V26_4: Self = Self(778);
 
     pub fn name(self) -> Option<&'static str> {
         RELEASES
